@@ -91,8 +91,14 @@ class ProcessDialog(DarkDialog):
     def showEvent(self,event):
         super().showEvent(event)
         if not getattr(self,'_placed',False):
-            self._placed=True;area=self.screen().availableGeometry()
-            self.resize(min(1040,area.width()-40),min(820,area.height()-40));self.move(area.center()-self.rect().center())
+            self._placed=True
+            from PySide6.QtGui import QGuiApplication
+            screen=self.screen() or QGuiApplication.primaryScreen()
+            if screen is None:return
+            area=screen.availableGeometry()
+            self.resize(min(1040,area.width()-40),min(820,area.height()-40))
+            if not (QGuiApplication.platformName() or '').lower().startswith('wayland'):
+                self.move(area.center()-self.rect().center())
 
     def reload(self):
         if self.busy:return

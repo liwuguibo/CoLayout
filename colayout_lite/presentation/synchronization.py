@@ -194,3 +194,107 @@ class SyncController:
                 lambda: host.native().native.call('ltOpen', s.library, s.cell),
                 lambda _: host.status.setText('已打开对应 Virtuoso Layout：' + s.cell),
             )
+
+    def reimport_region(self, region_id=None, *, confirm=True):
+        host = self.window
+        if not host.editor:
+            return
+        if getattr(host, 'document_busy', lambda: host.busy)():
+            return
+        old = host.editor.w
+        if old.state in ('submitting', 'indeterminate', 'conflict'):
+            host.error(('当前工作区存在未完成同步或冲突，请先核对后再重导模块。', '操作未执行。'))
+            return
+        from ..region_tools import dissolve_target_region
+
+        rid = region_id or dissolve_target_region(host)
+        if not rid or rid not in old.local_data.regions:
+            host.error(('请先选中或进入一个本地操作区。', '操作未执行。'))
+            return
+        reason = host.editor.work_sessions.readonly_reason(rid, action='dissolve')
+        if reason:
+            host.error((reason, '请先释放相关 Agent 占用后再重导此模块。'))
+            return
+        region = old.local_data.regions[rid]
+        if confirm:
+            from PySide6.QtWidgets import QMessageBox
+
+            answer = QMessageBox.question(
+                host,
+                '原地重置并重新导入操作区',
+                f'将放弃操作区「{region.name}」内的未同步草稿，并从 Virtuoso 原地重新导入最新内容。\n'
+                '操作区边界框与名称将保留，其他操作区及草稿不受影响；执行前会自动备份当前工作区。\n\n'
+                '是否继续？',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        from ..sync_recovery import backup as save_backup
+
+        backup = save_backup(host, 'before-region-reimport')
+
+        def done(result):
+            merged_w, merged_p = result
+            host.workspace_controller.install_cooperative(merged_w, merged_p)
+            delta = (merged_w.last_result or {}).get('virtuoso_delta') or {}
+            delta_total = sum(delta.get(k, 0) for k in ('added', 'modified', 'deleted'))
+            pending = len(merged_w.operations)
+            msg = f'已从 Virtuoso 原地重置并重导操作区「{region.name}」（变动 {delta_total} 项，保留其余草稿 {pending} 项）。'
+            host.status.setText(msg + (' 备份：' + str(backup) if backup else ''))
+
+        host.communication_action = 'refresh'
+        host.communication_task(lambda: host.native().reimport_region(old, rid), done)
+
+    def reimport_instance(self, uid=None, *, confirm=True):
+        host = self.window
+        if not host.editor:
+            return
+        if getattr(host, 'document_busy', lambda: host.busy)():
+            return
+        old = host.editor.w
+        if old.state in ('submitting', 'indeterminate', 'conflict'):
+            host.error(('当前工作区存在未完成同步或冲突，请先核对后再重导实例。', '操作未执行。'))
+            return
+        from ..region_tools import reimport_target_instance
+        from ..regions.query import owner_map
+
+        target = uid or reimport_target_instance(host)
+        obj = old.baseline.objects.get(target) if target else None
+        if not target or obj is None or obj.kind not in ('inst', 'mosaic'):
+            host.error(('请先选中单个 Virtuoso 原生器件或子模块实例。', '操作未执行。'))
+            return
+        owner_rid = owner_map(old).get(target)
+        if owner_rid:
+            reason = host.editor.work_sessions.readonly_reason(owner_rid)
+            if reason:
+                host.error((reason, '请先释放所属操作区的 Agent 占用后再重导此实例。'))
+                return
+        label = str(obj.attributes.get('name') or target[:16])
+        if confirm:
+            from PySide6.QtWidgets import QMessageBox
+
+            answer = QMessageBox.question(
+                host,
+                '从 Virtuoso 重新导入单个原生实例',
+                f'将从 Virtuoso 重新导入原生实例「{label}」的最新几何、位姿与连接关系。\n'
+                '该实例的本地未同步位姿草稿将被放弃，其他操作区与草稿不受影响；执行前会自动备份当前工作区。\n\n'
+                '是否继续？',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        from ..sync_recovery import backup as save_backup
+
+        backup = save_backup(host, 'before-instance-reimport')
+
+        def done(result):
+            merged_w, merged_p = result
+            host.workspace_controller.install_cooperative(merged_w, merged_p)
+            pending = len(merged_w.operations)
+            msg = f'已从 Virtuoso 重新导入原生实例「{label}」（保留其余草稿 {pending} 项）。'
+            host.status.setText(msg + (' 备份：' + str(backup) if backup else ''))
+
+        host.communication_action = 'refresh'
+        host.communication_task(lambda: host.native().reimport_instance(old, target), done)

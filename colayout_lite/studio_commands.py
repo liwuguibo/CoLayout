@@ -29,8 +29,16 @@ class StudioCommands(QObject):
                 enabled=self.can_guide if mode=='markup' else self.can_edit_scope)
         for key,text,glyph in [('rotate','旋转 90°','rotate'),('mirror_h','左右镜像','mirror'),('mirror_v','上下镜像','mirror'),('delete','删除','delete')]:
             self.add(key,text,lambda k=key:window.human.command(k),glyph,enabled=lambda k=key:self.can_transform(k))
-        from .region_tools import can_human_dissolve,human_dissolve_region,human_set_exempt
+        from .region_tools import (
+            can_human_dissolve,
+            can_reimport_instance,
+            can_reimport_region,
+            human_dissolve_region,
+            human_set_exempt,
+        )
         self.add('dissolve','解散操作区',lambda:human_dissolve_region(window),'region',enabled=lambda:can_human_dissolve(window))
+        self.add('reimport_region','原地重置并重导操作区…',lambda:window.communication.reimport_region(),'import',enabled=lambda:can_reimport_region(window))
+        self.add('reimport_instance','从 Virtuoso 重导此实例…',lambda:window.communication.reimport_instance(),'import',enabled=lambda:can_reimport_instance(window))
         self.add('exempt_add','设为操作区豁免',lambda:human_set_exempt(window,True),'region',enabled=lambda:self.can_exempt(True))
         self.add('exempt_remove','取消操作区豁免',lambda:human_set_exempt(window,False),'region',enabled=lambda:self.can_exempt(False))
         self.add('copy_id','复制 ID',self.copy_ids,'copy',enabled=lambda:bool(self.copy_targets()))
@@ -77,7 +85,7 @@ class StudioCommands(QObject):
         for key,action in self.actions.items():
             if key=='rotate':action.setText('旋转 90° · '+w.shortcuts.values['rotate'])
             enabled,idle=self.rules[key]
-            remote_ok=getattr(w,'remote_enabled',True) or key not in ('sync','refresh','import','native','recover','fork','region_drc_remote','guard')
+            remote_ok=getattr(w,'remote_enabled',True) or key not in ('sync','refresh','import','reimport_region','reimport_instance','native','recover','fork','region_drc_remote','guard')
             ready=not getattr(w,'communication_active',False) if key=='dissolve' else not w.busy
             action.setEnabled(bool(e and ready and remote_ok and (not idle or not active) and enabled()))
             hint='请先结束操作区内的 Agent 任务。' if idle and active else action.text()

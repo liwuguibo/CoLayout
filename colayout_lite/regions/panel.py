@@ -32,9 +32,12 @@ class RegionPanel(QWidget):
         self.rename_button.clicked.connect(lambda:self.run(self.rename_region))
         row=QHBoxLayout();form.addLayout(row)
         self.enter_button=QPushButton('进入内部');self.dissolve_button=QPushButton('解散操作区')
-        row.addWidget(self.enter_button);row.addWidget(self.dissolve_button)
+        self.reimport_button=QPushButton('重置重导')
+        self.reimport_button.setToolTip('放弃此操作区未同步草稿，保留边界框并从 Virtuoso 原地重新导入最新内容。')
+        row.addWidget(self.enter_button);row.addWidget(self.dissolve_button);row.addWidget(self.reimport_button)
         self.enter_button.clicked.connect(lambda:self.navigate(self.enter))
         self.dissolve_button.clicked.connect(self.dissolve_region)
+        self.reimport_button.clicked.connect(self.reimport_region)
         self.pins=QTableWidget(0,4);self.pins.setHorizontalHeaderLabels(['网络 / PIN','层','中心 X,Y (µm)','位置约束'])
         self.pins.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows);self.pins.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.pins.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers);self.pins.horizontalHeader().setStretchLastSection(True)
@@ -174,6 +177,14 @@ class RegionPanel(QWidget):
         except Exception as exc:
             self.message.setText(str(exc))
 
+    def reimport_region(self):
+        if not self.owner.editor:return
+        try:
+            target=self.selected_id if self.selected_id in self.owner.editor.w.local_data.regions else self.owner.editor.scope_id
+            self.owner.communication.reimport_region(target)
+        except Exception as exc:
+            self.message.setText(str(exc))
+
     def choose(self):
         item=self.tree.currentItem()
         if item:
@@ -309,9 +320,10 @@ class RegionPanel(QWidget):
         writable=not self.owner.busy and w.state not in ('submitting','indeterminate','conflict')
         for button in (self.draw_button,self.markup_button,self.keepout_button,self.remove_box_button):
             button.setEnabled(writable)
-        from ..region_tools import can_human_dissolve
+        from ..region_tools import can_human_dissolve,can_reimport_region
         dissolve_target=self.selected_id if self.selected_id in w.local_data.regions else scope
         self.dissolve_button.setEnabled(can_human_dissolve(self.owner,dissolve_target))
+        self.reimport_button.setEnabled(can_reimport_region(self.owner,dissolve_target))
         self.refresh_details();self.refresh_selection()
 
     def refresh_selection(self):
@@ -333,8 +345,10 @@ class RegionPanel(QWidget):
         self.enter_button.setEnabled(r is not None and not self.owner.busy)
         self.pin_layer.setEnabled(r is not None and writable)
         for button in (self.recompute_button,self.details_button,self.place_button):button.setEnabled(r is not None and writable)
-        from ..region_tools import can_human_dissolve
-        self.dissolve_button.setEnabled(can_human_dissolve(self.owner,r.id if r is not None else editor.scope_id))
+        from ..region_tools import can_human_dissolve,can_reimport_region
+        target_rid=r.id if r is not None else editor.scope_id
+        self.dissolve_button.setEnabled(can_human_dissolve(self.owner,target_rid))
+        self.reimport_button.setEnabled(can_reimport_region(self.owner,target_rid))
         if r is None:
             self.pins.setRowCount(0);self.pin_id.clear()
             old=getattr(self,'_loaded_box',None)

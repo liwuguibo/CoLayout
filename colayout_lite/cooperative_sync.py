@@ -18,8 +18,8 @@ from .local_models import require_references
 from .model import LiteError, Object, Operation, Placement, Snapshot, Workspace, digest
 from .mpp import placed
 from .regions.constraints import validate_pending, validate_workspace
-from .regions.models import enclosing_scope, overlaps
-from .regions.query import descendants, object_bounds, owner_map
+from .regions.models import InterfacePin, contains, enclosing_scope, overlaps
+from .regions.query import boundary, descendants, metals, object_bounds, owner_map
 from .routing import require_persistent_routes
 from .sync_checks import canonical_object, require_unchanged, same_snapshot
 
@@ -112,14 +112,16 @@ def _union_bounds(boxes) -> tuple[tuple[int, int], tuple[int, int]] | None:
     )
 
 
-def _has_structural_conflict(w: Workspace, current: Snapshot) -> bool:
+def _has_structural_conflict(
+    w: Workspace, current: Snapshot, *, allow_dependency_change: bool = False
+) -> bool:
     if (
         current.technology_fingerprint != w.baseline.technology_fingerprint
         or current.dbu_per_micron != w.baseline.dbu_per_micron
         or current.grid != w.baseline.grid
     ):
         return True
-    if not same_dependencies(w.baseline, current):
+    if not allow_dependency_change and not same_dependencies(w.baseline, current):
         return True
     base_unmodeled = {
         k: v for k, v in w.baseline.opaque_counts.items() if k not in _MODELED_OPAQUE_COUNTS
@@ -204,10 +206,33 @@ def _format_intrusion_error(intrusions: list[dict]) -> LiteError:
     return LiteError('VIRTUOSO_EDIT_IN_REGION', message, intrusions=intrusions, retryable=True)
 
 
-def analyze_virtuoso_delta(w: Workspace, current: Snapshot, profile) -> dict:
+def _ancestor_chain(regions: dict, rid: str | None) -> set[str]:
+    chain: set[str] = set()
+    cur = rid
+    while cur is not None and cur in regions:
+        chain.add(cur)
+        cur = regions[cur].parent_id
+    return chain
+
+
+def analyze_virtuoso_delta(
+    w: Workspace,
+    current: Snapshot,
+    profile,
+    *,
+    reimport_region_ids: set[str] | None = None,
+    reimport_instance_uids: set[str] | None = None,
+) -> dict:
     """Diff current Virtuoso snapshot against w.baseline and reject region intrusions."""
     require_virtuoso_saved(current)
-    if _has_structural_conflict(w, current):
+    reimport_scopes: set[str] = set()
+    for rid in reimport_region_ids or ():
+        if rid in w.local_data.regions:
+            reimport_scopes.update(descendants(w, rid))
+    reimport_uids = set(reimport_instance_uids or ())
+    if _has_structural_conflict(
+        w, current, allow_dependency_change=bool(reimport_scopes or reimport_uids)
+    ):
         require_unchanged(w, current)
 
     old_objs = w.baseline.objects
@@ -230,6 +255,10 @@ def analyze_virtuoso_delta(w: Workspace, current: Snapshot, profile) -> dict:
     curr_only = Workspace(baseline=current, profile_id=profile.id)
     regions = w.local_data.regions
     region_members = {uid: rid for rid, region in regions.items() for uid in region.object_uids}
+    instance_allowed_regions = {
+        uid: _ancestor_chain(regions, region_members.get(uid))
+        for uid in reimport_uids
+    }
 
     old_bounds_map: dict[str, tuple[tuple[int, int], tuple[int, int]] | None] = {}
     new_bounds_map: dict[str, tuple[tuple[int, int], tuple[int, int]] | None] = {}
@@ -247,6 +276,10 @@ def analyze_virtuoso_delta(w: Workspace, current: Snapshot, profile) -> dict:
                 new_bounds_map[uid] = new_b
             ref_obj = new_obj or old_obj
             for rid, region in regions.items():
+                if rid in reimport_scopes:
+                    continue
+                if uid in reimport_uids and rid in instance_allowed_regions.get(uid, ()):
+                    continue
                 member_hit = region_members.get(uid) == rid
                 geom_hit = (old_b is not None and overlaps(region.bbox, old_b)) or (
                     new_b is not None and overlaps(region.bbox, new_b)
@@ -284,7 +317,7 @@ def analyze_virtuoso_delta(w: Workspace, current: Snapshot, profile) -> dict:
                     continue
                 for member_uid in route.members:
                     reg_id = region_members.get(member_uid)
-                    if reg_id and (member_uid, reg_id) not in reported:
+                    if reg_id and reg_id not in reimport_scopes and (member_uid, reg_id) not in reported:
                         reported.add((member_uid, reg_id))
                         ref_obj = new_objs.get(member_uid) or old_objs.get(member_uid)
                         region = regions[reg_id]
@@ -440,6 +473,7 @@ def overlay_local_snapshot(
     *,
     active_scopes: set[str | None] | None = None,
     only_uids: set[str] | None = None,
+    exclude_uids: set[str] | None = None,
 ) -> dict[str, Object]:
     """Overlay CoLayout's final reviewed region diffs directly onto base_snapshot."""
     if active_scopes is not None:
@@ -451,6 +485,8 @@ def overlay_local_snapshot(
         scope_by_uid = {}
 
     def selected(uid: str) -> bool:
+        if exclude_uids is not None and uid in exclude_uids:
+            return False
         if active_scopes is not None and scope_by_uid[uid] not in active_scopes:
             return False
         if only_uids is not None and uid not in only_uids:
@@ -743,6 +779,88 @@ def _without_deferred_creations(local_data, deferred_created_uids: set[str]):
     return local_data.model_copy(update=updates)
 
 
+def _refresh_reimported_pins(
+    candidate: Workspace, region_ids: set[str], profile
+) -> Workspace:
+    """Incrementally refresh local interface PINs for re-imported regions (deepest-first)."""
+    if not region_ids or candidate.layout_connectivity is None:
+        return candidate
+    from collections import defaultdict
+    from uuid import uuid4
+    from .regions.pin_layout import available_position
+
+    regions = dict(candidate.local_data.regions)
+    grid = profile.grid
+    size = max(2 * grid, int(round(0.6 * profile.dbu_per_micron / (2 * grid))) * 2 * grid)
+    metal_layers = metals(profile)
+    ordered = sorted(
+        (rid for rid in region_ids if rid in regions),
+        key=lambda rid: len(_ancestor_chain(regions, rid)),
+        reverse=True,
+    )
+    changed = False
+    for rid in ordered:
+        cur_w = candidate.model_copy(
+            update={'local_data': candidate.local_data.model_copy(update={'regions': regions})}
+        )
+        report = boundary(cur_w, rid)
+        if report['unresolved']:
+            continue
+        region = regions[rid]
+        if report['nets'] and not metal_layers:
+            continue
+        old_by_net = defaultdict(list)
+        for pin in region.pins.values():
+            old_by_net[pin.net].append(pin)
+        wanted = {row['net'] for row in report['nets']}
+        result = {
+            pin.id: pin
+            for pin in region.pins.values()
+            if pin.net in wanted or '人工补充' in pin.evidence
+        }
+        rows = report['nets']
+        (x, y), _ = region.bbox
+        for row in rows:
+            existing = old_by_net.get(row['net'], [])
+            if not existing:
+                pin = InterfacePin(
+                    id='pin-' + uuid4().hex,
+                    name=row['net'],
+                    net=row['net'],
+                    lpp=(metal_layers[0], 'drawing'),
+                    layer_mode='any_metal',
+                    bbox=((x - size // 2, y - size // 2), (x + size // 2, y + size // 2)),
+                )
+                pin = available_position(
+                    region,
+                    pin,
+                    result.values(),
+                    profile,
+                    keepouts=candidate.local_data.keepouts.values(),
+                    total=len(rows),
+                )
+                existing = [pin]
+            for pin in existing:
+                result[pin.id] = pin.model_copy(update={'evidence': tuple(row['evidence'])})
+        for pin in region.pins.values():
+            if '人工补充' in pin.evidence:
+                result.setdefault(pin.id, pin)
+        if result != region.pins:
+            regions[rid] = region.model_copy(
+                update={
+                    'pins': result,
+                    'revision': region.revision + 1,
+                    'interface_revision': region.interface_revision + 1,
+                }
+            )
+            changed = True
+    if not changed:
+        return candidate
+    return candidate.model_copy(
+        update={'local_data': candidate.local_data.model_copy(update={'regions': regions})}
+    )
+
+
 def rebase_workspace_onto_virtuoso(
     w: Workspace,
     current: Snapshot,
@@ -752,6 +870,8 @@ def rebase_workspace_onto_virtuoso(
     connectivity=None,
     scope_region_ids: set[str] | None = None,
     exclude_region_ids: set[str] | None = None,
+    reimport_region_ids: set[str] | None = None,
+    reimport_instance_uids: set[str] | None = None,
 ) -> tuple[Workspace, Workspace, tuple[Operation, ...], dict]:
     """Merge Virtuoso's outside-region changes beneath CoLayout's final reviewed region snapshots.
 
@@ -761,7 +881,31 @@ def rebase_workspace_onto_virtuoso(
     - `retained_ops`: operations deferred locally (when scoping out busy/other regions).
     - `delta`: Virtuoso added/modified/deleted UID summary.
     """
-    delta = analyze_virtuoso_delta(w, current, profile)
+    reimport_scopes: set[str] = set()
+    if reimport_region_ids:
+        unknown_reimport = [rid for rid in reimport_region_ids if rid not in w.local_data.regions]
+        if unknown_reimport:
+            raise LiteError('REGION_MISSING', unknown_reimport[0])
+        for rid in reimport_region_ids:
+            reimport_scopes.update(descendants(w, rid))
+
+    reimport_uids: set[str] = set()
+    if reimport_instance_uids:
+        for uid in sorted(reimport_instance_uids):
+            obj = w.baseline.objects.get(uid)
+            if obj is None:
+                raise LiteError('INSTANCE_MISSING', f'未找到原生实例：{uid}', uid=uid)
+            if obj.kind not in ('inst', 'mosaic'):
+                raise LiteError('EXPECTED_NATIVE_INSTANCE', '只能重导 Virtuoso 原生器件或子模块实例。', uid=uid)
+            reimport_uids.add(uid)
+
+    delta = analyze_virtuoso_delta(
+        w,
+        current,
+        profile,
+        reimport_region_ids=reimport_region_ids,
+        reimport_instance_uids=reimport_uids or None,
+    )
     changed_uids = set(delta['added']) | set(delta['modified']) | set(delta['deleted'])
     v_boxes = [
         b
@@ -795,8 +939,15 @@ def rebase_workspace_onto_virtuoso(
         local_snapshot_diff_scopes(w, profile)
     )
     local_changed_uids = created_uids | modified_uids | deleted_uids
+    discarded_local_uids = {
+        uid
+        for uid in local_changed_uids
+        if scope_by_uid[uid] in reimport_scopes or uid in reimport_uids
+    }
 
     for uid in sorted(local_changed_uids):
+        if uid in discarded_local_uids:
+            continue
         uid_scope = scope_by_uid[uid]
         if uid in changed_uids:
             require_unchanged(w, current)
@@ -821,9 +972,15 @@ def rebase_workspace_onto_virtuoso(
     )
 
     guard_specs = guard_specs_for_workspace(w)
-    full_desired = overlay_local_snapshot(w, merged_baseline, profile)
+    full_desired = overlay_local_snapshot(
+        w, merged_baseline, profile, exclude_uids=discarded_local_uids or None
+    )
     tx_desired = overlay_local_snapshot(
-        w, merged_baseline, profile, active_scopes=selected_scopes
+        w,
+        merged_baseline,
+        profile,
+        active_scopes=selected_scopes,
+        exclude_uids=discarded_local_uids or None,
     )
     all_ops, full_previews = synthesize_operations_from_target(
         merged_baseline,
@@ -838,7 +995,9 @@ def rebase_workspace_onto_virtuoso(
         guard_previews=w.guard_previews,
     )
     deferred_uids = {
-        uid for uid in local_changed_uids if scope_by_uid[uid] not in selected_scopes
+        uid
+        for uid in local_changed_uids - discarded_local_uids
+        if scope_by_uid[uid] not in selected_scopes
     }
     deferred_groups = {
         w.baseline.objects[uid].group_uid
@@ -851,8 +1010,88 @@ def rebase_workspace_onto_virtuoso(
         if op.uid in deferred_uids or (op.action == 'delete_guard' and op.uid in deferred_groups)
     )
 
-    referenced_exempt={uid for r in w.local_data.regions.values() for uid in r.exempt_uids}
-    region_bboxes=[r.bbox for r in w.local_data.regions.values()]
+    alive_baseline = set(merged_baseline.objects)
+    alive_projected = set(full_desired)
+    regions = dict(w.local_data.regions)
+    pin_refresh_ids: set[str] = set()
+
+    if reimport_scopes:
+        # In-place reset of target region(s): keep frame, discard stale/deleted
+        # membership, and re-adopt current Virtuoso objects strictly inside bbox.
+        fixed_owners = {
+            uid: rid
+            for rid, region in regions.items()
+            if rid not in reimport_scopes
+            for uid in region.object_uids
+        }
+        for rid in reimport_scopes:
+            region = regions[rid]
+            regions[rid] = region.model_copy(
+                update={
+                    'object_uids': (),
+                    'exempt_uids': tuple(u for u in region.exempt_uids if u in alive_projected),
+                }
+            )
+        exempt_pool = {u for u in w.local_data.exempt_uids if u in alive_projected} | {
+            u for r in regions.values() for u in r.exempt_uids
+        }
+        curr_only = Workspace(baseline=merged_baseline, profile_id=profile.id)
+        reimport_regions_map = {rid: regions[rid] for rid in reimport_scopes}
+        adopted_by_region: dict[str, list[str]] = {rid: [] for rid in reimport_scopes}
+        partial_cuts: list[tuple[str, str]] = []
+        for uid in sorted(merged_baseline.objects):
+            if uid in merged_baseline.text_owners or uid in fixed_owners or uid in exempt_pool:
+                continue
+            obj = merged_baseline.objects[uid]
+            b = object_bounds(curr_only, obj, profile)
+            if b is None:
+                continue
+            target = enclosing_scope(reimport_regions_map, b)
+            if target is not None:
+                adopted_by_region[target].append(uid)
+                continue
+            for rid, region in reimport_regions_map.items():
+                if overlaps(region.bbox, b) and not contains(region.bbox, b):
+                    partial_cuts.append((rid, uid))
+        if partial_cuts:
+            raise LiteError(
+                'REGION_CUTS_OBJECTS',
+                'Virtuoso 中存在跨界压在重导操作区边界上的对象，无法原地重置重导；'
+                '请先在 Virtuoso 中调整对象位置或将跨界对象设为豁免后重试。',
+                uids=sorted({u for _, u in partial_cuts}),
+                region_id=partial_cuts[0][0],
+            )
+        for rid in reimport_scopes:
+            region = regions[rid]
+            regions[rid] = region.model_copy(
+                update={
+                    'object_uids': tuple(adopted_by_region[rid]),
+                    'revision': region.revision + 1,
+                }
+            )
+            pin_refresh_ids.add(rid)
+
+    if reimport_uids:
+        for rid, region in list(regions.items()):
+            pruned_objs = tuple(
+                u for u in region.object_uids if not (u in reimport_uids and u not in alive_baseline)
+            )
+            pruned_ex = tuple(
+                u for u in region.exempt_uids if not (u in reimport_uids and u not in alive_baseline)
+            )
+            if pruned_objs != region.object_uids or pruned_ex != region.exempt_uids:
+                regions[rid] = region.model_copy(
+                    update={
+                        'object_uids': pruned_objs,
+                        'exempt_uids': pruned_ex,
+                        'revision': region.revision + 1,
+                    }
+                )
+            if any(u in reimport_uids for u in region.object_uids) or pruned_objs != region.object_uids:
+                pin_refresh_ids.add(rid)
+
+    referenced_exempt={uid for r in regions.values() for uid in r.exempt_uids}
+    region_bboxes=[r.bbox for r in regions.values()]
     def keep_exempt(uid):
         if uid not in delta['deleted']:return True
         if uid in referenced_exempt:return True
@@ -861,8 +1100,22 @@ def rebase_workspace_onto_virtuoso(
         b=object_bounds(w,obj,profile)
         if b is None:return False
         return any(overlaps(rb,b) for rb in region_bboxes)
-    pruned_exempt=tuple(u for u in w.local_data.exempt_uids if keep_exempt(u))
-    pruned_local=w.local_data.model_copy(update={'exempt_uids':pruned_exempt})
+    pruned_exempt=tuple(u for u in w.local_data.exempt_uids if keep_exempt(u) and u in alive_projected)
+    pruned_native_blocked = {
+        uid: layers
+        for uid, layers in w.local_data.native_blocked_layers.items()
+        if uid in alive_baseline
+    }
+    pruned_local=w.local_data.model_copy(
+        update={
+            'regions': regions,
+            'exempt_uids': pruned_exempt,
+            'native_blocked_layers': pruned_native_blocked,
+        }
+    )
+    pruned_display = {
+        k: v for k, v in w.instance_display.items() if k in alive_baseline
+    }
     full_rebased_w = w.model_copy(
         update={
             'baseline': merged_baseline,
@@ -871,10 +1124,16 @@ def rebase_workspace_onto_virtuoso(
             'operations': all_ops,
             'guard_previews': full_previews,
             'local_data': pruned_local,
-            'revision': w.revision + 1 if not same_snapshot(w.baseline, current) else w.revision,
+            'instance_display': pruned_display,
+            'revision': w.revision + 1
+            if (not same_snapshot(w.baseline, current) or bool(reimport_scopes or reimport_uids))
+            else w.revision,
             'state': 'editing' if all_ops else 'clean',
         }
     )
+    if pin_refresh_ids:
+        full_rebased_w = _refresh_reimported_pins(full_rebased_w, pin_refresh_ids, profile)
+        pruned_local = full_rebased_w.local_data
     require_references(full_rebased_w.local_data, projected(full_rebased_w))
     if (
         (
@@ -893,7 +1152,9 @@ def rebase_workspace_onto_virtuoso(
         validate_workspace(full_rebased_w, profile)
 
     deferred_created_uids = {
-        uid for uid in created_uids if scope_by_uid[uid] not in selected_scopes
+        uid
+        for uid in created_uids - discarded_local_uids
+        if scope_by_uid[uid] not in selected_scopes
     }
     tx_local_data = _without_deferred_creations(pruned_local, deferred_created_uids)
     tx_w = full_rebased_w.model_copy(

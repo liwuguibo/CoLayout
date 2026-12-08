@@ -27,6 +27,9 @@ CoLayout 将人类在 Virtuoso GUI 中的全局/区外设计与 AI 在本地操�
 
 - **Virtuoso 操作区警示边界自动同步**：在 CoLayout UI 或通过 Agent API（`workspace create_region` / `dissolve_region`、调整边框或收紧区域）更新操作区后，系统会自动在 Virtuoso 对应窗口通过瞬态高亮集（`geCreateHilightSet`）刷新不可制造警示边界（`marker/warning` 与 `y0/drawing` 边框及 ASCII 标签 `[CoLayout AI Region: <名称/ID>] DO NOT EDIT INSIDE`）。警示仅作视图提醒，不会改动 OA 数据库、不会污染 Layout XL 提取状态或使窗口变为未保存，也不会进入本地工作区快照与 Calibre 检查副本。必要时也可通过 `workspace sync_regions` 手动重绘。
 - **随时读取 Virtuoso 区外改动（`读取` / `workspace pull`）**：当人类在 Virtuoso 中修改操作区以外的版图并保存（`F2`）后，点击工具栏 **“读取”**（`文件 → 读取服务器`）或调用 Agent `workspace(action="pull")` 即可立即将区外改动合入工作区基线。与整工作区重导不同，协同 `pull` **不会清空本地未提交草稿（`operations`），也不会中止未受影响的活跃 Agent 操作区租约**。（若需彻底丢弃本地工作区并用服务器版图替换，请使用 `文件 → 从 Virtuoso 重新导入…`，该操作仍要求所有会话空闲。）
+- **单操作区原地重置重导 & 单原生实例重导**：
+  - **原地重置并重导操作区**：当某个操作区内部在 Virtuoso 侧已修改，或需放弃该操作区的本地未同步草稿并用 Virtuoso 最新快照原地刷新时，可在操作区面板点击 **“重置重导”** 或右键选中该操作区选择 **“原地重置并重导操作区…”**。系统会先自动备份工作区，仅放弃目标操作区（及其子区域）内的本地草稿、保留操作区边界框与名称、重新吸纳框内最新对象并增量刷新本地接口 PIN；**其余操作区的草稿、PIN 与活跃 Agent 租约完全保留**（若目标操作区或子区域正被 Agent 占用，需先释放租约；若 Virtuoso 新增对象跨界切割原边框，则报 `REGION_CUTS_OBJECTS`）。
+  - **单原生实例重导**：当 Virtuoso 中修改了单个原生子模块/器件实例的内部版图（`dependencies` 变化）、位姿或连接关系时，右键选中该实例并选择 **“从 Virtuoso 重导此实例…”** 即可仅刷新该实例及其变化的 `master_key` 显示缓存与连接关系，未变更的其他已展开模块缓存及其他操作区草稿均完整保留。
 - **随时推送已完成区域回 Virtuoso（`写入` / `workspace sync` / `release_region`）**：当部分操作区已完成验收（退出 Agent 占用），即使另有兄弟操作区仍由其他 Agent 占用编辑，点击 **“写入”**（`文件 → 写入 Virtuoso`）、调用 `workspace(action="sync")`（可指定单个已完成 `region_id`），或在 `release_region(outcome="done", sync_to_virtuoso=True)` 时，CoLayout 会自动先合入 Virtuoso 最新区外改动，再**按该操作区最终审查快照与 `colayoutObjectId` 无历史覆盖写入**（不依赖中间编辑历史：区内未改动走线/`oaRoute` 原地保留、器件 `inst` 原地更新位姿以保留 Layout XL 原理图绑定、已删除/修改/新增的可写导线/标准过孔/保护环直接覆盖写入）并保存重绘，同时在本地完整保留仍在运行中的兄弟操作区草稿与租约。
 - **越界与未保存保护（安全拦截）**：
   - `VIRTUOSO_UNSAVED_CHANGES`：检测到 Virtuoso 当前 cellview 仍有未按 `F2` 保存的编辑（`modifiedButNotSaved=t`）时拒绝同步。请先在 Virtuoso 保存或还原后再重试。

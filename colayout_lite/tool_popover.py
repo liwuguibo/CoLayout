@@ -1,12 +1,23 @@
 """Small modeless tool palette; parameters disappear when canvas drawing begins."""
 from PySide6.QtCore import Qt,QEvent,QPoint
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QDialog,QVBoxLayout,QToolButton
 from .panel_chrome import header
 
 
+def _is_wayland():
+    return (QGuiApplication.platformName() or '').lower().startswith('wayland')
+
+
 class ToolPopover(QDialog):
     def __init__(self,window,title,panel,cancel):
-        super().__init__(window,Qt.WindowType.Tool|Qt.WindowType.FramelessWindowHint)
+        self._embedded=_is_wayland()
+        flags=Qt.WindowType.Widget if self._embedded else (Qt.WindowType.Tool|Qt.WindowType.FramelessWindowHint)
+        super().__init__(window,flags)
+        if self._embedded:
+            # QDialog.__init__ re-applies Qt.WindowType.Dialog; reset explicitly so
+            # Wayland treats the popover as a positioned in-window child widget.
+            self.setWindowFlags(Qt.WindowType.Widget)
         self.owner=window;self.panel=panel;self.cancel=cancel;self.setObjectName('toolPopover')
         self.setWindowTitle(title);self.setMinimumWidth(310)
         self.setStyleSheet('QDialog#toolPopover { background:#292b2f; border:1px solid #555963; }')
@@ -22,9 +33,26 @@ class ToolPopover(QDialog):
             if other is not self and not getattr(other.panel,'_running',False):other.hide()
         self.close_button.setEnabled(not getattr(self.panel,'_running',False))
         self.adjustSize()
+        if self._embedded:
+            # Wayland forbids client-side move() on top-level xdg_toplevel surfaces;
+            # position as an in-window overlay relative to the owner window instead.
+            if button is not None:
+                anchor=button.mapTo(self.owner,QPoint(0,button.height()+3))
+            else:
+                anchor=self.owner.canvas.viewport().mapTo(self.owner,QPoint(12,12))
+            max_x=max(0,self.owner.width()-self.width()-4)
+            max_y=max(0,self.owner.height()-self.height()-4)
+            self.move(max(0,min(anchor.x(),max_x)),max(0,min(anchor.y(),max_y)))
+            self.show();self.raise_()
+            return
         anchor=button.mapToGlobal(QPoint(0,button.height()+3)) if button else self.owner.canvas.viewport().mapToGlobal(QPoint(12,12))
-        available=self.owner.screen().availableGeometry()
-        self.move(min(anchor.x(),available.right()-self.width()),min(anchor.y(),available.bottom()-self.height()))
+        screen=self.owner.screen() or QGuiApplication.primaryScreen()
+        if screen is not None:
+            available=screen.availableGeometry()
+            self.move(max(available.left(),min(anchor.x(),available.right()-self.width())),
+                      max(available.top(),min(anchor.y(),available.bottom()-self.height())))
+        else:
+            self.move(anchor)
         self.show();self.raise_()
 
     def _can_pass_through(self):

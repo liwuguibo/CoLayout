@@ -302,7 +302,8 @@ class MouseEdit:
                     pin_target=(insp_uid,studio.inspector._pin)
         selected_ids=self.ids()
         if not selected_ids and not pin_target and studio:
-            menu=QMenu(self.window)
+            viewport=self.window.canvas.viewport()
+            menu=QMenu(viewport)
             menu.addAction(studio.commands.actions['fit'])
             menu.addAction(studio.commands.actions['copy_task_context'])
             studio.commands.refresh()
@@ -312,11 +313,12 @@ class MouseEdit:
                 menu.addAction(studio.commands.actions['clear_net'])
             if getattr(self.window,'ruler',None) and self.window.ruler.current_rulers():
                 menu.addAction(studio.commands.actions['clear_rulers'])
-            menu.exec(self.window.canvas.mapToGlobal(pos))
+            menu.exec(viewport.mapToGlobal(pos))
             return
         if not selected_ids and not studio:
             return
-        menu=QMenu(self.window)
+        viewport=self.window.canvas.viewport()
+        menu=QMenu(viewport)
         if pin_target:
             action=menu.addAction('复制 PIN');action.setObjectName('contextCopyPin')
             try:
@@ -330,7 +332,10 @@ class MouseEdit:
             studio.commands.refresh();menu.addAction(studio.commands.actions['copy_id'])
             menu.addAction(studio.commands.actions['copy_task_context']);menu.addSeparator()
             if len(selected_ids)==1 and selected_ids[0] in self.window.editor.w.local_data.regions:
-                for key in ('region_drc_local','region_drc_remote'):menu.addAction(studio.commands.actions[key])
+                for key in ('region_drc_local','region_drc_remote','reimport_region'):menu.addAction(studio.commands.actions[key])
+                menu.addSeparator()
+            elif len(selected_ids)==1 and studio.commands.actions['reimport_instance'].isEnabled():
+                menu.addAction(studio.commands.actions['reimport_instance'])
                 menu.addSeparator()
         if self.can_resize():
             action=menu.addAction('完成边界调整' if self.resize_target else '调整边界')
@@ -346,7 +351,7 @@ class MouseEdit:
         else:
             for label,key in [('旋转 90°','rotate'),('左右镜像','mirror_h'),('上下镜像','mirror_v'),('删除互连','delete')]:
                 action=menu.addAction(label);action.triggered.connect(lambda _=False,k=key:self.command(k))
-        menu.exec(self.window.canvas.mapToGlobal(pos))
+        menu.exec(viewport.mapToGlobal(pos))
 
     def copy_pin(self,region_id,pin_id):
         try:

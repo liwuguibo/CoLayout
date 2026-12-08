@@ -409,6 +409,102 @@ class Adapter:
         self.save(result)
         return result, profile
 
+    def _reimport_targeted(
+        self,
+        w: Workspace,
+        *,
+        reimport_region_ids: set[str] | None = None,
+        reimport_instance_uids: set[str] | None = None,
+        status_label: str,
+        extra_result: dict,
+    ):
+        from .cooperative_sync import (
+            analyze_virtuoso_delta,
+            needs_native_prepare,
+            rebase_workspace_onto_virtuoso,
+            translate_native_unsaved_error,
+        )
+
+        self._require_settled(w)
+        current, profile = self._read_cooperative_source(w.baseline.library, w.baseline.cell)
+        analyze_virtuoso_delta(
+            w,
+            current,
+            profile,
+            reimport_region_ids=reimport_region_ids,
+            reimport_instance_uids=reimport_instance_uids,
+        )
+        if needs_native_prepare(current):
+            try:
+                self.native.call(
+                    "ltPrepare", w.baseline.library, w.baseline.cell, uuid4().hex
+                )
+            except LiteError as exc:
+                raise translate_native_unsaved_error(exc) from exc
+        current, profile, circuit, connectivity = self._read_with_context(w)
+
+        result, _, _, delta = rebase_workspace_onto_virtuoso(
+            w,
+            current,
+            profile,
+            circuit=circuit,
+            connectivity=connectivity,
+            reimport_region_ids=reimport_region_ids,
+            reimport_instance_uids=reimport_instance_uids,
+        )
+        guide_warning = None
+        if getattr(self.native, "config_path", None) is not None:
+            try:
+                self.sync_region_guides(result)
+            except Exception as exc:
+                guide_warning = str(exc)
+        last_result = {
+            "status": status_label,
+            **extra_result,
+            "virtuoso_delta": {
+                "added": len(delta["added"]),
+                "modified": len(delta["modified"]),
+                "deleted": len(delta["deleted"]),
+            },
+            "pending_operations": len(result.operations),
+        }
+        if guide_warning:
+            last_result["guide_sync_warning"] = guide_warning
+        result = result.model_copy(update={"last_result": last_result})
+        self.save(result)
+        return result, profile
+
+    @serialized_adapter
+    def reimport_region(self, w: Workspace, region_id: str):
+        """Reset one OperationRegion in place and re-import its latest Virtuoso content."""
+        if region_id not in w.local_data.regions:
+            raise LiteError("REGION_MISSING", region_id)
+        return self._reimport_targeted(
+            w,
+            reimport_region_ids={region_id},
+            status_label="region_reimported",
+            extra_result={"region_id": region_id},
+        )
+
+    @serialized_adapter
+    def reimport_instance(self, w: Workspace, uid: str):
+        """Re-import one native instance/subcell from Virtuoso while preserving other drafts."""
+        obj = w.baseline.objects.get(uid)
+        if obj is None:
+            raise LiteError("INSTANCE_MISSING", f"未找到原生实例：{uid}", uid=uid)
+        if obj.kind not in ("inst", "mosaic"):
+            raise LiteError(
+                "EXPECTED_NATIVE_INSTANCE",
+                "只能重导 Virtuoso 原生器件或子模块实例。",
+                uid=uid,
+            )
+        return self._reimport_targeted(
+            w,
+            reimport_instance_uids={uid},
+            status_label="instance_reimported",
+            extra_result={"instance_uid": uid},
+        )
+
     def refresh(self, w):
         if w.operations:
             raise LiteError("LOCAL_DRAFT_EXISTS")

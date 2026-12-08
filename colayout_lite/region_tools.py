@@ -34,6 +34,41 @@ def can_human_dissolve(window,region_id=None):
                 and not e.work_sessions.readonly_reason(rid,action='dissolve'))
 
 
+def can_reimport_region(window,region_id=None):
+    e=getattr(window,'editor',None)
+    if not e or not getattr(window,'remote_enabled',True):return False
+    if getattr(window,'document_busy',lambda:getattr(window,'busy',False))():return False
+    if e.w.state in ('submitting','indeterminate','conflict'):return False
+    rid=region_id or dissolve_target_region(window)
+    return bool(rid in e.w.local_data.regions
+                and not e.work_sessions.readonly_reason(rid,action='dissolve'))
+
+
+def reimport_target_instance(window):
+    e=getattr(window,'editor',None)
+    if not e:return None
+    ids=selected_physical_uids(window)
+    if len(ids)!=1:return None
+    uid=ids[0]
+    obj=e.w.baseline.objects.get(uid)
+    return uid if obj and obj.kind in ('inst','mosaic') else None
+
+
+def can_reimport_instance(window,uid=None):
+    e=getattr(window,'editor',None)
+    if not e or not getattr(window,'remote_enabled',True):return False
+    if getattr(window,'document_busy',lambda:getattr(window,'busy',False))():return False
+    if e.w.state in ('submitting','indeterminate','conflict'):return False
+    target=uid or reimport_target_instance(window)
+    if not target:return False
+    obj=e.w.baseline.objects.get(target)
+    if not obj or obj.kind not in ('inst','mosaic'):return False
+    from .regions.query import owner_map
+    owner_rid=owner_map(e.w).get(target)
+    if owner_rid and e.work_sessions.readonly_reason(owner_rid):return False
+    return True
+
+
 def human_dissolve_region(window,region_id=None):
     from .regions.actions import RegionActions
     rid=region_id or dissolve_target_region(window)

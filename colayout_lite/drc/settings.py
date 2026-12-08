@@ -25,9 +25,13 @@ class DrcSettings(QDialog):
         super().showEvent(event)
         if not getattr(self,'_placed_on_screen',False):
             self._placed_on_screen=True
-            area=self.screen().availableGeometry()
+            from PySide6.QtGui import QGuiApplication
+            screen=self.screen() or QGuiApplication.primaryScreen()
+            if screen is None:return
+            area=screen.availableGeometry()
             self.resize(min(960,area.width()-40),min(720,area.height()-60))
-            self.move(area.center()-self.rect().center())
+            if not (QGuiApplication.platformName() or '').lower().startswith('wayland'):
+                self.move(area.center()-self.rect().center())
 
     def save(self):
         try:

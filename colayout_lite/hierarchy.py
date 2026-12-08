@@ -53,17 +53,34 @@ def merge_fragment(display,fragment):
     return result
 
 def retain_display(old,new):
-    if not same_dependencies(old,new):return new
-    roots=[k for k in old.display.get('expanded_roots',[]) if k in new.display['nodes']]
+    same_all=same_dependencies(old,new)
+    old_deps={d[0]:d for d in old.dependencies or ()}
+    new_deps={d[0]:d for d in new.dependencies or ()}
+    if not same_all and (not old_deps or not new_deps):return new
+    old_nodes=old.display.get('nodes',{})
+    new_nodes=new.display.get('nodes',{})
+    def subtree_unchanged(root_key):
+        if same_all:return True
+        stack=[root_key];seen=set()
+        while stack:
+            key=stack.pop()
+            if key in seen:continue
+            seen.add(key)
+            if key not in old_deps or old_deps[key]!=new_deps.get(key):return False
+            node=old_nodes.get(key)
+            if node is None:return False
+            for child in node[10] or []:stack.append(child[1])
+        return True
+    roots=[k for k in old.display.get('expanded_roots',[]) if k in new_nodes and subtree_unchanged(k)]
     if not roots:return new
     selected={}
     def walk(key):
-        if key in selected:return
-        node=old.display['nodes'][key];selected[key]=node
+        if key in selected or key not in old_nodes:return
+        node=old_nodes[key];selected[key]=node
         for child in node[10] or []:walk(child[1])
     for key in roots:walk(key)
     selected.pop(new.display['root'],None)
     styles=dict(old.display['styles']);styles.update(dict(new.display['styles']))
-    display={**new.display,'nodes':{**new.display['nodes'],**selected},'styles':list(styles.items()),'expanded_roots':roots,
+    display={**new.display,'nodes':{**new_nodes,**selected},'styles':list(styles.items()),'expanded_roots':roots,
              'unsupported':new.display.get('unsupported',[])+[u for u in old.display.get('unsupported',[]) if u not in new.display.get('unsupported',[])]}
     return new.model_copy(update={'display':display})
