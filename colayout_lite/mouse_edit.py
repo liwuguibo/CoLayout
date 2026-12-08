@@ -1,7 +1,7 @@
 """Mouse gestures delegate to shared commands; previews never enter the workspace."""
 from PySide6.QtCore import Qt,QPointF,QRectF,QSignalBlocker
 from PySide6.QtGui import QColor,QPen,QTransform
-from PySide6.QtWidgets import QApplication,QWidget,QVBoxLayout,QLabel,QPushButton,QMenu,QGraphicsItem
+from PySide6.QtWidgets import QApplication,QMenu,QGraphicsItem
 from .human_edit import HumanEdit
 from .model import LiteError
 from .frame_edit import FrameEdit,resized_bounds
@@ -364,8 +364,6 @@ class MouseEdit:
 
     def refresh_selection(self):
         self.refresh_resize_mode()
-        panel=getattr(self.window,'human_panel',None)
-        if panel:panel.refresh()
 
     def paint(self,painter):
         if self.window.selection_ui.gesture is not None:return
@@ -384,28 +382,3 @@ class MouseEdit:
         painter.setPen(QPen(color,1.2));painter.setBrush(QColor(colors.local_fill if colors.name=='compact' else '#173333'))
         for key,rect in boxes:painter.drawRect(rect)
         painter.restore()
-
-
-
-class HumanEditPanel(QWidget):
-    def __init__(self,window):
-        super().__init__(window);self.window=window;layout=QVBoxLayout(self)
-        self.selection=QLabel();self.selection.setWordWrap(True);layout.addWidget(self.selection)
-        text=QLabel('拖动当层对象，图形实时跟随；Esc 取消。\n互连：移动、Delete / Backspace 删除。\n器件／本地模块：移动、旋转、镜像。\n选中本地框后点“调整边界”，才显示缩放手柄。\n原生 PIN 和黑盒内部不能单独修改。');text.setWordWrap(True);layout.addWidget(text)
-        self.buttons={}
-        for label,key in [('旋转 90°','rotate'),('反向旋转 90°','rotate_back'),('左右镜像','mirror_h'),('上下镜像','mirror_v'),('删除所选互连','delete')]:
-            button=QPushButton(label);layout.addWidget(button);button.clicked.connect(lambda _=False,k=key:window.human.command(k));self.buttons[key]=button
-        layout.addStretch();self.refresh()
-
-    def refresh(self):
-        w=self.window;ids=w.human.ids();self.selection.setText('当前选择：\n'+'\n'.join(ids) if ids else '在画布选择当层对象')
-        try:kinds=[HumanEdit(w.editor).kind(uid) for uid in ids] if w.editor else []
-        except LiteError:kinds=[]
-        for key,button in self.buttons.items():
-            permitted=bool(kinds) and not w.human.pin_selected and not w.busy
-            if key=='delete':
-                try:
-                    for uid in ids:HumanEdit(w.editor).deletion_kind(uid)
-                except LiteError:permitted=False
-            else:permitted &= all(k in ('area','instance','mpp') for k in kinds)
-            button.setEnabled(permitted)

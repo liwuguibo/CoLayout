@@ -39,7 +39,7 @@ def prepare(w, p, drc, region_id, *, request_id=None, layer_pair=None, layers=No
     missing={r['net'] for r in external['nets']}-{pin.net for pin in region.pins.values()}
     if missing or external['unresolved']:
         raise LiteError('ROUTING_INTERFACE_INCOMPLETE','区域外部网络缺少本地接口，或 Layout 网络数据不完整。',missing_nets=sorted(missing),issues=external['unresolved'])
-    graph = scope_graph(w,p,region_id); report = connectivity(graph)
+    graph = scope_graph(w,p,region_id,deferred_warnings=[] if not w.circuit else None); report = connectivity(graph)
     if graph['warnings']:raise LiteError('ROUTING_GEOMETRY_INCOMPLETE','当前层有缺失的几何。',warnings=graph['warnings'])
     unknown = [pin['id'] for pin in graph['pins'] if pin['net'] is None or not pin['figures']]
     if unknown:raise LiteError('ROUTING_PIN_UNRESOLVED','存在未归属网络或缺少接入几何的 PIN；请在 Virtuoso 补齐原生连接后重新导入。',pin_ids=unknown,

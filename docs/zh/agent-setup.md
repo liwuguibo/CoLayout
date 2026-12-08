@@ -49,7 +49,7 @@ Linux：
 
 复用已核实的服务器会话时，运行 `configure --existing-env "<来源文件>" --remote-root "<工程>"`；命名 profile 加 `--profile <来源profile>`，或采用来源文件明确的 VB_PROFILE。只导入白名单中的字面连接参数：主机角色、SSH 用户/跳板机、已核实的 daemon 远程端口、暂存根目录、SSH 后端/会话上限及 Cadence/Spectre 路径。不改来源文件，不复制其本地端口、运行路径/状态、token、私钥或认证绕过设置。不猜 profile；缺少远程端口直接报错。拒绝环境变量插值，需明确填写实际值。SSH 代理 URL 等其他高级设置不自动导入，应另行核对，优先使用用户的 SSH 配置。连接前检查生成的 .env。
 
-`connect` 建立本安装的本地隧道，核对现有 CIW 的 PID/工程，不向 CIW 加载 setup。若已确认所选 CIW 从未加载 Bridge，才明确执行 `connect --window "<CIW编号>" --bootstrap`。认证失败、会话阻塞或结果未知都不证明需要首次加载，不以 --bootstrap 重试。复用 daemon 不会获得跨安装共享写锁。
+`connect` 建立本安装的本地隧道，核对现有 CIW 的 PID/工程，不向 CIW 加载 setup。若已确认所选 CIW 从未加载 Bridge，才执行 `connect --window "<CIW编号>" --bootstrap`。复用 daemon 不会获得跨安装共享写锁。
 
 doctor 应返回 ssh_ready。有多个 CIW 时让用户选择实际返回的窗口，不默认选第一个。connect 必须返回 connected=true，且 PID、工程均符合目标。VIRTUOSO_IDENTITY_UNAVAILABLE 或 INSTANCE_MISMATCH 不是成功。端口/profile 的复杂情况按上游 skill 处理，不杀掉或重置用户的 Virtuoso。SSH 认证在对话外配置，不索要密码或私钥。
 

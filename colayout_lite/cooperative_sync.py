@@ -474,9 +474,12 @@ def overlay_local_snapshot(
     active_scopes: set[str | None] | None = None,
     only_uids: set[str] | None = None,
     exclude_uids: set[str] | None = None,
+    precomputed_diff=None,
 ) -> dict[str, Object]:
     """Overlay CoLayout's final reviewed region diffs directly onto base_snapshot."""
-    if active_scopes is not None:
+    if precomputed_diff is not None:
+        local_objs, created_uids, modified_uids, deleted_uids, scope_by_uid = precomputed_diff
+    elif active_scopes is not None:
         local_objs, created_uids, modified_uids, deleted_uids, scope_by_uid = (
             local_snapshot_diff_scopes(w, profile)
         )
@@ -648,11 +651,13 @@ def build_snapshot_overwrite_commands(
         else:
             commands.append({'action': 'delete', 'uid': uid})
 
-    for uid in sorted((set(curr_objs.keys()) & set(target_objects.keys())) - ignored_text):
-        old_obj = curr_objs[uid]
-        new_obj = target_objects[uid]
-        if canonical_object(old_obj) == canonical_object(new_obj):
-            continue
+    changed_shared = [
+        (uid, curr_objs[uid], target_objects[uid])
+        for uid in sorted((set(curr_objs.keys()) & set(target_objects.keys())) - ignored_text)
+        if canonical_object(curr_objs[uid]) != canonical_object(target_objects[uid])
+    ]
+
+    for uid, old_obj, new_obj in changed_shared:
         if new_obj.kind == 'inst' or old_obj.mpp is not None:
             if new_obj.placement is None:
                 raise LiteError('EXPECTED_INSTANCE_OR_MPP', uid)
@@ -676,11 +681,7 @@ def build_snapshot_overwrite_commands(
                 }
             )
 
-    for uid in sorted((set(curr_objs.keys()) & set(target_objects.keys())) - ignored_text):
-        old_obj = curr_objs[uid]
-        new_obj = target_objects[uid]
-        if canonical_object(old_obj) == canonical_object(new_obj):
-            continue
+    for uid, old_obj, new_obj in changed_shared:
         if new_obj.kind == 'inst' or old_obj.mpp is not None:
             continue
         if new_obj.shape is None:
@@ -872,6 +873,7 @@ def rebase_workspace_onto_virtuoso(
     exclude_region_ids: set[str] | None = None,
     reimport_region_ids: set[str] | None = None,
     reimport_instance_uids: set[str] | None = None,
+    delta: dict | None = None,
 ) -> tuple[Workspace, Workspace, tuple[Operation, ...], dict]:
     """Merge Virtuoso's outside-region changes beneath CoLayout's final reviewed region snapshots.
 
@@ -899,13 +901,14 @@ def rebase_workspace_onto_virtuoso(
                 raise LiteError('EXPECTED_NATIVE_INSTANCE', '只能重导 Virtuoso 原生器件或子模块实例。', uid=uid)
             reimport_uids.add(uid)
 
-    delta = analyze_virtuoso_delta(
-        w,
-        current,
-        profile,
-        reimport_region_ids=reimport_region_ids,
-        reimport_instance_uids=reimport_uids or None,
-    )
+    if delta is None:
+        delta = analyze_virtuoso_delta(
+            w,
+            current,
+            profile,
+            reimport_region_ids=reimport_region_ids,
+            reimport_instance_uids=reimport_uids or None,
+        )
     changed_uids = set(delta['added']) | set(delta['modified']) | set(delta['deleted'])
     v_boxes = [
         b
@@ -935,9 +938,8 @@ def rebase_workspace_onto_virtuoso(
                 excluded_scopes.update(descendants(w, rid))
 
     base_only = w.model_copy(update={'operations': (), 'guard_previews': {}})
-    local_objs, created_uids, modified_uids, deleted_uids, scope_by_uid = (
-        local_snapshot_diff_scopes(w, profile)
-    )
+    local_diff = local_snapshot_diff_scopes(w, profile)
+    local_objs, created_uids, modified_uids, deleted_uids, scope_by_uid = local_diff
     local_changed_uids = created_uids | modified_uids | deleted_uids
     discarded_local_uids = {
         uid
@@ -973,24 +975,15 @@ def rebase_workspace_onto_virtuoso(
 
     guard_specs = guard_specs_for_workspace(w)
     full_desired = overlay_local_snapshot(
-        w, merged_baseline, profile, exclude_uids=discarded_local_uids or None
-    )
-    tx_desired = overlay_local_snapshot(
         w,
         merged_baseline,
         profile,
-        active_scopes=selected_scopes,
         exclude_uids=discarded_local_uids or None,
+        precomputed_diff=local_diff,
     )
     all_ops, full_previews = synthesize_operations_from_target(
         merged_baseline,
         full_desired,
-        guard_specs=guard_specs,
-        guard_previews=w.guard_previews,
-    )
-    commit_ops, commit_previews = synthesize_operations_from_target(
-        merged_baseline,
-        tx_desired,
         guard_specs=guard_specs,
         guard_previews=w.guard_previews,
     )
@@ -999,6 +992,23 @@ def rebase_workspace_onto_virtuoso(
         for uid in local_changed_uids - discarded_local_uids
         if scope_by_uid[uid] not in selected_scopes
     }
+    if not deferred_uids:
+        commit_ops, commit_previews = all_ops, full_previews
+    else:
+        tx_desired = overlay_local_snapshot(
+            w,
+            merged_baseline,
+            profile,
+            active_scopes=selected_scopes,
+            exclude_uids=discarded_local_uids or None,
+            precomputed_diff=local_diff,
+        )
+        commit_ops, commit_previews = synthesize_operations_from_target(
+            merged_baseline,
+            tx_desired,
+            guard_specs=guard_specs,
+            guard_previews=w.guard_previews,
+        )
     deferred_groups = {
         w.baseline.objects[uid].group_uid
         for uid in deferred_uids & deleted_uids

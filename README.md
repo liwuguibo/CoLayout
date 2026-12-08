@@ -14,7 +14,7 @@
 
 CoLayout 是面向人和 Agent 协作的轻量化 Windows/Linux 版图工作区，与 Cadence Virtuoso 配合使用。人可划分本地操作区并在 Virtuoso 中自动投影非制造警示边界（提醒区外人类编辑避让），版图 Agent 在操作区内通过本机 HTTP API 工作，人类同时可直接在 Virtuoso 完善 GUI 中编辑操作区外部版图；只要双方物理范围错开，即可随时双向合并与推送。工作区、权限、撤销、检查和显式同步由桌面 APP 统一管理。
 
-软件用于辅助版图工作，不代替完整 LVS 或工艺签核。Virtuoso、Calibre 和 PDK 由用户自行合法取得，本仓库不包含这些产品。
+Virtuoso、Calibre 和 PDK 需用户自行准备。
 
 ## 复制提示词开始使用
 

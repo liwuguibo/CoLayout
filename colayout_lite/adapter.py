@@ -253,6 +253,8 @@ class Adapter:
         if w.state in ("submitting", "indeterminate"):
             raise LiteError("RECOVERY_REQUIRED", "先核对未完成同步，再迁移草稿。")
         current, profile = self.read(w.baseline.library, w.baseline.cell)
+        curr_sem = current.semantic()
+        base_sem = w.baseline.semantic()
         for key in (
             "dependencies",
             "terminals",
@@ -262,7 +264,7 @@ class Adapter:
         ):
             if key == "dependencies" and same_dependencies(current, w.baseline):
                 continue
-            if current.semantic()[key] != w.baseline.semantic()[key]:
+            if curr_sem[key] != base_sem[key]:
                 raise LiteError(
                     "UNSAFE_DRAFT_MIGRATION",
                     "实例内部、端子或工艺发生变化，需要重新导入；原草稿保留。",
@@ -370,7 +372,8 @@ class Adapter:
 
         self._require_settled(w)
         current, profile = self._read_cooperative_source(w.baseline.library, w.baseline.cell)
-        analyze_virtuoso_delta(w, current, profile)
+        initial_delta = analyze_virtuoso_delta(w, current, profile)
+        reused_delta = None
         if needs_native_prepare(current):
             try:
                 self.native.call(
@@ -384,9 +387,10 @@ class Adapter:
         else:
             circuit = w.circuit
             connectivity = self._rebind_connectivity(w, current)
+            reused_delta = initial_delta
 
         result, _, _, delta = rebase_workspace_onto_virtuoso(
-            w, current, profile, circuit=circuit, connectivity=connectivity
+            w, current, profile, circuit=circuit, connectivity=connectivity, delta=reused_delta
         )
         guide_warning = None
         if getattr(self.native, "config_path", None) is not None:
@@ -427,13 +431,14 @@ class Adapter:
 
         self._require_settled(w)
         current, profile = self._read_cooperative_source(w.baseline.library, w.baseline.cell)
-        analyze_virtuoso_delta(
+        initial_delta = analyze_virtuoso_delta(
             w,
             current,
             profile,
             reimport_region_ids=reimport_region_ids,
             reimport_instance_uids=reimport_instance_uids,
         )
+        reused_delta = None
         if needs_native_prepare(current):
             try:
                 self.native.call(
@@ -441,7 +446,20 @@ class Adapter:
                 )
             except LiteError as exc:
                 raise translate_native_unsaved_error(exc) from exc
-        current, profile, circuit, connectivity = self._read_with_context(w)
+            current, profile, circuit, connectivity = self._read_with_context(w)
+        elif (
+            w.circuit is not None
+            and hasattr(self.native, "read_pair")
+            and (
+                not same_snapshot(w.baseline, current)
+                or not same_dependencies(w.baseline, current)
+            )
+        ):
+            current, profile, circuit, connectivity = self._read_with_context(w)
+        else:
+            circuit = w.circuit
+            connectivity = self._rebind_connectivity(w, current)
+            reused_delta = initial_delta
 
         result, _, _, delta = rebase_workspace_onto_virtuoso(
             w,
@@ -451,6 +469,7 @@ class Adapter:
             connectivity=connectivity,
             reimport_region_ids=reimport_region_ids,
             reimport_instance_uids=reimport_instance_uids,
+            delta=reused_delta,
         )
         guide_warning = None
         if getattr(self.native, "config_path", None) is not None:
@@ -696,7 +715,8 @@ class Adapter:
             merged_circuit = w.circuit
             merged_connectivity = None
         else:
-            analyze_virtuoso_delta(w, current, profile)
+            initial_delta = analyze_virtuoso_delta(w, current, profile)
+            reused_delta = None
             if needs_native_prepare(current):
                 try:
                     self.native.call(
@@ -710,6 +730,7 @@ class Adapter:
             else:
                 merged_circuit = w.circuit
                 merged_connectivity = self._rebind_connectivity(w, current)
+                reused_delta = initial_delta
             full_rebased_w, tx_w, retained_ops, delta = rebase_workspace_onto_virtuoso(
                 w,
                 current,
@@ -718,6 +739,7 @@ class Adapter:
                 connectivity=merged_connectivity,
                 scope_region_ids=scope_region_ids,
                 exclude_region_ids=exclude_region_ids,
+                delta=reused_delta,
             )
             if not tx_w.operations:
                 return full_rebased_w.model_copy(
@@ -1071,7 +1093,8 @@ class Adapter:
                 translate_native_unsaved_error,
             )
 
-            analyze_virtuoso_delta(w, current, current_profile)
+            initial_delta = analyze_virtuoso_delta(w, current, current_profile)
+            reused_delta = initial_delta
             if needs_native_prepare(current):
                 try:
                     self.native.call(
@@ -1080,8 +1103,9 @@ class Adapter:
                 except LiteError as exc:
                     raise translate_native_unsaved_error(exc) from exc
                 current, current_profile = self.read(w.baseline.library, w.baseline.cell)
+                reused_delta = None
             rebased_w, _, _, _ = rebase_workspace_onto_virtuoso(
-                w, current, current_profile
+                w, current, current_profile, delta=reused_delta
             )
         else:
             rebased_w = w

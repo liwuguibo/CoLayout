@@ -47,7 +47,6 @@ class StudioCommands(QObject):
         self.add('activity','操作记录与错误详情',window.activity.show,'more')
         from .region_tools import target_region
         region_ready=lambda:bool(target_region(window)) and not window.drc.job_id
-        self.add('drc','操作区 DRC…',self.show_drc,'check',enabled=region_ready)
         self.add('region_drc_local','操作区 · 本地 DRC',lambda:self.check_region('local'),'check',enabled=region_ready)
         self.add('region_drc_remote','操作区 · 服务器全规则 DRC',lambda:self.check_region('calibre'),'check',enabled=region_ready)
         self.add('clear_net','清除网络高亮',window.inspection.clear_trace,'inspect')
@@ -237,9 +236,6 @@ class StudioCommands(QObject):
             lines.append('- 当前选中对象 ID: '+', '.join(f'`{uid}`' for uid in extra_ids))
         QApplication.clipboard().setText('\n'.join(lines))
         w.status.setText('已复制任务上下文到剪贴板，可直接粘贴给布局 Agent。')
-
-    def show_drc(self):
-        self.check_region()
 
     def check_region(self,engine=None,region_id=None):
         from .region_tools import check_region

@@ -122,7 +122,9 @@ def validate_edit(before,after,profile,scope_id,*,region_transforms=None):
     if region_transforms:
         from .transforms import verify_transforms
         moved=verify_transforms(before,after,profile,scope_id,region_transforms)
-        validate_workspace(after,profile)
+        affected={d for rid in region_transforms for d in descendants(after,rid)}
+        if scope_id in regions:affected.add(scope_id)
+        validate_workspace(after,profile,region_ids=affected)
     if scope_id is not None and scope_id not in regions:raise LiteError('REGION_SCOPE_MISSING')
     changed={uid for uid in old.keys()|new.keys() if old.get(uid)!=new.get(uid)}
     context=PolicyGeometry(after,profile,new) if any(uid in new and (new[uid].shape or new[uid].mpp) for uid in changed) else None
@@ -176,14 +178,19 @@ def check_workspace(w,profile):
             'scope':'本地禁布区和黑盒整层策略；不是工艺 DRC 或电气连通检查'}
 
 
-def validate_workspace(w,profile):
+def validate_workspace(w,profile,*,region_ids=None):
     """Loaded/refreshed native geometry must still fit its local ownership."""
     from ..editor import projected
     from .query import boundary
     from ..native_routing_windows import validate
     validate(w,profile)
     objects=projected(w)
-    for region in w.local_data.regions.values():
+    target_regions=(
+        (w.local_data.regions[rid] for rid in region_ids if rid in w.local_data.regions)
+        if region_ids is not None
+        else w.local_data.regions.values()
+    )
+    for region in target_regions:
         for uid in region.object_uids:
             obj=objects.get(uid);bounds=object_bounds(w,obj,profile) if obj else None
             if bounds is None or not contains(region.bbox,bounds):

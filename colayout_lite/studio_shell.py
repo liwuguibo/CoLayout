@@ -196,8 +196,6 @@ class StudioShell(QObject):
                 'exempt_remove',
             ),
         )
-        edit.addSeparator()
-        self.check_action(edit, '允许拖动金属线和过孔', self.window.selection_ui.move_box)
 
         view = self.menu_button('视图', 'view')
         self.check_action(view, '显示实例内部', self.window.internal)
@@ -258,9 +256,6 @@ class StudioShell(QObject):
             self.toolbar.addAction(action)
             view.addAction(action)
 
-        view.addSeparator()
-        for key in ('ruler', 'clear_rulers'):
-            view.addAction(self.commands.actions[key])
         view.addSeparator()
         self.toolbar_action('agent_api')
         for key in ('agent_api', 'autoroute', 'parasitics'):

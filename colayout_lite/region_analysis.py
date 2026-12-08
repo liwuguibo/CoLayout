@@ -10,12 +10,14 @@ from .regions.query import members
 from .model import digest
 
 
-def scope_graph(w, p, scope):
+def scope_graph(w, p, scope, *, deferred_warnings=None):
     graph = build_scope_graph(w, p, scope, False)
     if scope:
-        from .regions.query import boundary
+        if deferred_warnings is None:
+            from .regions.query import boundary
+            deferred_warnings = boundary(w, scope).get('deferred', []) if w.circuit else []
         graph['warnings'] += [{'kind':'deferred_reference_interface','net':row['net'],
-            'message':row['reason'],'region_id':scope} for row in boundary(w,scope).get('deferred',[])]
+            'message':row['reason'],'region_id':scope} for row in deferred_warnings]
     graph['directional_markers'] = [pin for pin in graph['pins'] if pin.get('physical_required') is False]
     graph['pins'] = [pin for pin in graph['pins'] if pin.get('physical_required') is not False]
     graph['pins'] = [{**pin, 'display_figures': pin['figures'],
