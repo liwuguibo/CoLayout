@@ -1,7 +1,7 @@
 """Scope and routing policy enforcement shared by all local geometry edits."""
 from shapely.geometry import box
 from shapely.ops import unary_union
-from .query import owner_map,children,descendants,metals,object_bounds
+from .query import owner_map,children,descendants,metals,object_bounds,all_exempt_uids
 from .models import contains,overlaps
 from ..geometry import shape_figure,via_figures
 from ..materials import polygon_from_figure,apply_delta,placement_delta
@@ -134,6 +134,14 @@ def validate_edit(before,after,profile,scope_id,*,region_transforms=None):
             raise LiteError('REGION_SCOPE_VIOLATION','进入对象所属操作区后再编辑；上层不能修改黑盒内部。',uid=uid,owner=owners.get(uid))
         obj=new.get(uid)
         effective_scope=owners.get(uid) if uid in moved else scope_id
+        target_regions=(
+            (after.local_data.regions.get(rid) for rid in descendants(after,effective_scope))
+            if effective_scope is not None
+            else after.local_data.regions.values()
+        )
+        for child in target_regions:
+            if child and uid in child.exempt_uids:
+                raise LiteError('EXEMPT_OBJECT_LOCKED_BY_REGION',f'豁免对象已被子操作区「{child.name}」引用，请先移出豁免或解散子操作区后再修改。',uid=uid,region=child.id)
         if obj:
             bounds=object_bounds(after,obj,profile)
             if effective_scope:
@@ -182,6 +190,10 @@ def validate_workspace(w,profile):
                 name=obj.attributes.get('name',uid) if obj else uid
                 raise LiteError('REGION_MEMBERSHIP_STALE',f'“{region.name}”中的 {name} 在读回状态中已不存在或超出区域。当前工作区保留；若要从服务器重新开始，请使用“重新导入”。',
                     region=region.id,region_name=region.name,uid=uid,object_name=name,region_bounds=region.bbox,object_bounds=bounds)
+        for uid in region.exempt_uids:
+            if uid not in objects:
+                raise LiteError('REGION_MEMBERSHIP_STALE',f'“{region.name}”引用的豁免对象 {uid} 已不存在。',
+                    region=region.id,region_name=region.name,uid=uid)
         for pin in region.pins.values():
             if not interface_layers(pin,profile) or set(interface_layers(pin,profile))-set(metals(profile)):raise LiteError('REGION_PIN_LAYER_UNAVAILABLE',pin.id)
         report=boundary(w,region.id)

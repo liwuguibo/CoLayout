@@ -24,6 +24,7 @@ class ConductionRules:
         self.metals=frozenset(k for k,v in roles.items() if v=='metal')
         self.gates=frozenset(k for k,v in roles.items() if v=='poly')
         self.wells=frozenset(k for k,v in roles.items() if v=='nwell')
+        self.pwells=frozenset(k for k,v in roles.items() if v=='pwell')
         self.diffusions=frozenset(k for k,v in roles.items() if v=='diff')
         self.conductors=self.metals|self.gates|self.wells
         self.clickable=self.metals|self.gates
@@ -67,6 +68,6 @@ class ConductionRules:
 
     def describe(self):
         return {'conductive_layers':sorted(self.conductors),'metal_layers':sorted(self.metals),
-                'gate_layers':sorted(self.gates),'well_layers':sorted(self.wells),
+                'gate_layers':sorted(self.gates),'well_layers':sorted(self.wells),'pwell_layers':sorted(self.pwells),
                 'contacts':[{'definitions':list(r.names),'cut':r.cut,'layers':list(r.layers),'required_layers':sorted(r.required),'kind':r.kind} for r in self.contacts],
                 'unsupported_conduction':['gate-to-metal contact','lateral diffusion','pwell / substrate propagation','device channels']}

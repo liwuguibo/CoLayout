@@ -88,17 +88,15 @@ class SelectionView(QObject):
         e=self.window.editor
         ident=next(iter(ids)) if len(ids)==1 else None
         region=e.w.local_data.regions.get(ident) if e else None
-        self.dissolve_button.setEnabled(bool(region and region.parent_id==e.scope_id and not self.window.busy
-            and e.w.state not in ('submitting','indeterminate','conflict') and not e.work_sessions.readonly_reason(ident,action='dissolve')))
+        from .region_tools import can_human_dissolve
+        self.dissolve_button.setEnabled(bool((region or not ids) and can_human_dissolve(self.window,ident)))
         self.window.canvas.viewport().update()
 
     def dissolve_selected(self):
-        w=self.window;ids=self.ids()
-        if w.busy or len(ids)!=1:return
+        w=self.window
         try:
-            from .regions.actions import RegionActions
-            if getattr(w,'human',None):w.human.escape()
-            w.inspection.clear_trace();RegionActions(w.editor).dissolve(next(iter(ids)))
+            from .region_tools import human_dissolve_region
+            human_dissolve_region(w)
             self.set_ids([]);self.selection_changed()
             w.status.setText('操作区已解散，内部版图与子模块保留；Ctrl+Z 可撤销。')
         except Exception as exc:w.status.setText(str(exc))

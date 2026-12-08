@@ -50,6 +50,13 @@ class HumanEdit:
             return FrameEdit(e).move(idents[0],delta,expected_revision=expected_revision)
         if orientation!='R0' and any(k=='shape' for k in kinds.values()):raise LiteError('GUI_TRANSFORM_NOT_ALLOWED','导线、矩形、过孔仅允许移动或删除。')
         if orientation not in ('R0','R90','R180','R270','MX','MY','MXR90','MYR90'):raise LiteError('GUI_TRANSFORM_NOT_ALLOWED')
+        if delta!=(0,0) or orientation!='R0':
+            for ident,kind in kinds.items():
+                if kind=='area':
+                    for rid in descendants(e.w,ident):
+                        r=e.w.local_data.regions.get(rid)
+                        if r and r.exempt_uids:
+                            raise LiteError('REGION_HAS_EXEMPT_OBJECTS','包含豁免对象的操作区不能整体平移、旋转或镜像；请调整边界或解散重划。',region_id=ident)
         grid=e.profile.grid;delta=tuple(round(v/grid)*grid for v in delta)
         if orientation=='R0' and delta==(0,0):return e.w
         bounds=[self.bounds(uid) for uid in idents]

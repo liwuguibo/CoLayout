@@ -275,8 +275,9 @@ class Window(QMainWindow):
         if hasattr(self,'workspace_panel'):
             self.workspace_panel.setEnabled(not self.busy and bool(self.editor) and self.editor.w.state not in ('submitting','indeterminate','conflict'))
         if hasattr(self,'region_panel'):
-            self.region_panel.setEnabled(not self.busy and bool(self.editor) and self.editor.w.state not in ('submitting','indeterminate','conflict'))
+            self.region_panel.setEnabled(bool(self.editor))
             if self.busy:self.region_panel.cancel()
+            if self.editor:self.region_panel.refresh()
         self.circuit_button.setEnabled(not self.busy and bool(self.editor and self.editor.w.circuit))
         self.process_choice.setEnabled(not self.busy)
         for b in [self.pull_button,self.sync_button,self.native_button,self.recover_button,self.undo_button,self.redo_button,self.process_button,self.samples_button,self.fork_button]:b.setEnabled(not self.busy)

@@ -339,6 +339,10 @@ class RoutingPanel(QWidget):
             lines.append(f'{"/".join(marker["layers"])} {marker["message"]}：实测 {actual} µm，要求 {required} µm；位置 ({bounds[0][0]/scale:g}, {bounds[0][1]/scale:g})')
         for item in c.proposal.diagnostics:
             if 'code' in item:lines.append(str(item.get('net',''))+'：'+item.get('message',item['code']))
+            elif item.get('phase')=='cleanroute_repair':
+                rep=item.get('repairs',{})
+                summary=', '.join(f'{k}={v}' for k,v in rep.items() if v)
+                if summary:lines.append('CleanRoute 修复：'+summary)
         if self.session.failures:lines.append(failure_text(self.session.failures))
         self.details.setPlainText('\n'.join(lines))
         e=self.window.editor

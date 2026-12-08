@@ -166,16 +166,29 @@ def build_scope_graph(w,p,scope,peek=False):
     from .conduction_access import leaf_access_material
     access,access_warnings=leaf_access_material(w,p,native_devices,pins)
     physical+=access;warnings+=access_warnings
+    from .conduction_rules import ConductionRules
+    conduction=ConductionRules(p)
+    for pin in pins:
+        non_empty={layer for layer,g in pin['figures'] if not g.is_empty}
+        if not pin['local'] and non_empty and non_empty<=conduction.pwells:
+            pin['substrate_bulk']=True
     # A native PIN is real cached material. Local interface markers are not.
     for pin in pins:
         if not pin['local'] and not pin.get('existing_material'):
-            for layer,g in pin['figures']:physical.append(Physical(pin['owner'] or pin['id'],layer,g,True,(),None,None))
+            has_metal=any(l in conduction.metals for l,_ in pin['figures'])
+            for layer,g in pin['figures']:
+                if has_metal and layer in conduction.gates:continue
+                physical.append(Physical(pin['owner'] or pin['id'],layer,g,True,(),None,None))
     graph=physical_graph(view,p,{'schema_version':'colayout-agent-intent-1','instance_map':{},'nets':{}},{},physical_override=(physical,warnings))
     graph['pins']=pins;graph['scope']=scope;graph['peek']=peek
     graph['blackbox_ids']={uid for uid in uids if w.layout_connectivity and uid in w.layout_connectivity.instances and w.layout_connectivity.instances[uid].black_box}
     graph['access_materials']=access
     from .interface_access import scoped_figures
-    for pin in pins:pin['contact_figures']=scoped_figures(w,scope,pin)
+    for pin in pins:
+        figs=scoped_figures(w,scope,pin)
+        if not pin['local'] and any(l in conduction.metals for l,_ in figs):
+            figs=[(l,g) for l,g in figs if l not in conduction.gates]
+        pin['contact_figures']=figs
     graph['warnings']=[r for r in graph['report']['coverage']['warnings'] if r.get('kind')!='empty_intent_net']
     from .net_selection import index_contacts
     index_contacts(graph)

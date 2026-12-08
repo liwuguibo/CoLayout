@@ -190,6 +190,16 @@ class WorkSessions:
                 return None
         return self.for_region(scope_id)
 
+    def agent_blocker_for_dissolve(self, region_id, workspace=None):
+        w = workspace if workspace is not None else self.editor.w
+        region = w.local_data.regions.get(region_id)
+        if region is None:
+            return None
+        blocker = self.for_region(region_id)
+        if blocker is None and region.parent_id is not None:
+            blocker = self._blocker(region.parent_id, w)
+        return blocker
+
     def readonly_reason(self, target_id=None, *, action='edit', scope_id=_CURRENT):
         """Human-facing advisory; validate() remains the publication authority.
 
@@ -207,6 +217,11 @@ class WorkSessions:
             return None
         if target_id in w.local_data.regions:
             region = w.local_data.regions[target_id]
+            if action == 'dissolve':
+                blocker = self.agent_blocker_for_dissolve(target_id, w)
+                if blocker:
+                    return f'{blocker.owner} 正在可编辑该操作区的层级工作，当前不能解散。'
+                return None
             scope = region.parent_id
             if action != 'transform' and actor and actor.region_id == region.id:
                 scope = region.id
@@ -225,7 +240,6 @@ class WorkSessions:
                 if record:
                     scope = record.scope_id
         blocker = self._blocker(scope, w)
-        if action=='dissolve' and self.for_region(target_id):blocker=self.for_region(target_id)
         if blocker:
             return f'{blocker.owner} 正在此操作层级工作；本层对象和直接子模块接口已锁定。'
         return None
@@ -340,8 +354,9 @@ class WorkSessions:
             return
         self._on_thread()
         from .editor import projected
-        from .regions.query import owner_map, descendants
+        from .regions.query import owner_map, descendants, all_exempt_uids, scope_exempt_uids
         old, new = projected(before), projected(after)
+        exempt_before = all_exempt_uids(before)
         owners, new_owners = owner_map(before), owner_map(after)
         rigid = set()
         for ident in region_matrices or {}:
@@ -361,6 +376,11 @@ class WorkSessions:
         if before.circuit != after.circuit or before.layout_connectivity != after.layout_connectivity:
             self.require_idle()
 
+        if actor:
+            for uid in old.keys() | new.keys():
+                if old.get(uid) != new.get(uid) and uid in exempt_before:
+                    raise LiteError('EXEMPT_OBJECT_READ_ONLY', '豁免对象仅供只读避让，Agent 不得修改、移动或删除。', uid=uid)
+
         def check(scope, *, boundary=False):
             if scope in rigid:
                 return
@@ -374,6 +394,11 @@ class WorkSessions:
         for session in self._sessions.values():
             if session.region_id not in after.local_data.regions:
                 raise LiteError('REGION_WORKING', '不能解散正在工作的操作区。', region_id=session.region_id)
+            session_exempt = scope_exempt_uids(before, self.editor.profile, session.region_id, objects=old)
+            for uid in session_exempt:
+                if old.get(uid) != new.get(uid):
+                    raise LiteError('REGION_WORKING', f'{session.owner} 正在使用包含该跨界豁免对象的操作区，期间不能修改该对象。',
+                                    region_id=session.region_id, uid=uid)
         for uid in old.keys() | new.keys():
             if old.get(uid) != new.get(uid):
                 parent = before.baseline.text_owners.get(uid, uid)
@@ -387,6 +412,8 @@ class WorkSessions:
                 else:check(old_owner);check(new_owner)
 
         a, b = before.local_data, after.local_data
+        if actor and set(a.exempt_uids) - set(b.exempt_uids):
+            raise LiteError('EXEMPT_OBJECT_READ_ONLY', 'Agent 不能移除全局豁免标记。')
         own_before = a.regions.get(actor.region_id) if actor else None
         own_after = b.regions.get(actor.region_id) if actor else None
         own_boundary_changed = bool(own_before and own_after and any(
@@ -420,7 +447,7 @@ class WorkSessions:
                     and previous.model_copy(update={'revision':current.revision}) == current):
                 continue
             membership_only = previous is not None and current is not None and previous.model_copy(
-                update={'revision':current.revision, 'object_uids':current.object_uids}) == current
+                update={'revision':current.revision, 'object_uids':current.object_uids, 'exempt_uids':current.exempt_uids}) == current
             if membership_only:
                 check(ident)
             else:

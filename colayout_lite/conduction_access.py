@@ -72,7 +72,10 @@ def leaf_access_material(workspace,profile,uids,pins):
         used={i for a,b,g,details in links for i in (a,b) if nodes[i]['layer'] in rules.metals}
         from .conduction_domains import access_domains
         master=workspace.baseline.display['nodes'][workspace.baseline.objects[uid].attributes['master_key']]
-        allowed,domains[uid]=access_domains(nodes,links,used,[pin for pin in pins if pin['owner']==uid],master,rules)
+        owner_pins=[{**pin,'figures':[(l,g) for l,g in pin['figures'] if l not in rules.gates]}
+            if not pin.get('local') and any(l in rules.metals for l,_ in pin['figures']) else pin
+            for pin in pins if pin['owner']==uid]
+        allowed,domains[uid]=access_domains(nodes,links,used,owner_pins,master,rules)
         retained.update(id(conductive[i]) for i in allowed)
         landings.extend(conductive[i] for i in sorted(used & allowed))
     cut_layers={r.cut for r in rules.access_rules}

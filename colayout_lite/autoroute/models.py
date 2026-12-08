@@ -12,11 +12,13 @@ class Figure(Record):
 class Material(Figure):
     owner: str
     net: str | None = None  # Endpoint-proven; unassigned metal is an obstacle.
+    role: Literal['pin', 'device_metal', 'guard_ring', 'stripe', 'routing', 'unknown'] = 'unknown'
 
 
 class Barrier(Figure):
     owner: str
     access: dict[str, dict] = Field(default_factory=dict)  # Exact net-specific exceptions.
+    no_repair_patch: bool = False
 
 
 class TerminalGroup(Record):
@@ -33,6 +35,11 @@ class LayerRule(Record):
     width: StrictInt = Field(gt=0)
     spacing: float = Field(gt=0)
     minimum_area: float = Field(default=0,ge=0)  # DBU squared.
+    prl_rules: tuple[dict, ...] = ()
+    eol_rules: tuple[dict, ...] = ()
+    short_edge: dict | None = None
+    wide_metal_min_cuts: tuple[dict, ...] = ()
+    preferred_direction: str | None = None
 
 
 class ViaRule(Record):
@@ -40,10 +47,18 @@ class ViaRule(Record):
     cut_layer: str
     footprints: tuple[Figure, ...]
     cut_spacing: float = Field(gt=0)
+    layer1: str | None = None
+    layer2: str | None = None
+    cut_width: StrictInt | None = None
+    cut_height: StrictInt | None = None
+    cut_spacing_xy: tuple[StrictInt, StrictInt] | None = None
+    layer1_enc: tuple[StrictInt, StrictInt] | None = None
+    layer2_enc: tuple[StrictInt, StrictInt] | None = None
+    allow_array: bool = False
 
 
 class RoutingProblem(Record):
-    schema_version: Literal['colayout-routing-problem-1','colayout-routing-problem-2'] = 'colayout-routing-problem-1'
+    schema_version: Literal['colayout-routing-problem-1','colayout-routing-problem-2','colayout-routing-problem-3'] = 'colayout-routing-problem-1'
     request_id: str
     source_digest: str
     workspace_id: str
@@ -62,6 +77,7 @@ class RoutingProblem(Record):
     barriers: tuple[Barrier, ...]
     devices: tuple[dict, ...] = ()
     reference: dict = Field(default_factory=dict)  # Native schematic reference, never routing authority.
+    analog_intent: dict = Field(default_factory=dict)
     coverage: dict = Field(default_factory=dict)
     limits: dict = Field(default_factory=lambda: {'grid_nodes': 160000, 'search_states': 250000,
         'shapes': 3000, 'candidates': 3, 'max_vias_per_branch': 2})

@@ -18,6 +18,7 @@ class CreateRegion(Parameters):
     note: str = Field(default='', max_length=20000)
     pin_mode: Literal['fixed', 'directional'] = 'fixed'
     blocked_layers: list[str] | None = None
+    exempt_uids: list[str] | None = Field(default=None, max_length=4096)
 
 
 class RegionProperties(Parameters):
@@ -133,6 +134,10 @@ def execute(editor, action, params, uid):
         args = MODELS[action].model_validate(params)
     except ValidationError as exc:
         raise LiteError('INVALID_ARGUMENTS', str(exc), edit_applied=False) from exc
+    from ..regions.query import all_exempt_uids
+    exempt=all_exempt_uids(editor.w)
+    if uid in exempt:
+        raise LiteError('EXEMPT_OBJECT_READ_ONLY','豁免对象仅供只读参考与避让，Agent 不得修改、移动或删除。',uid=uid)
     if action=='create_native_pin_escapes':
         from ..native_routing_windows import NativeRoutingWindows
         if not uid:raise LiteError('OBJECT_ID_REQUIRED')
@@ -195,7 +200,7 @@ def execute(editor, action, params, uid):
             raise LiteError('CREATE_UID_ASSIGNED_BY_APP')
         b = bounds(args.bounds_um)
         if action == 'create_child_region':
-            uid = actions.create(b, args.name, parent_id=scope)
+            uid = actions.create(b, args.name, parent_id=scope, exempt_uids=args.exempt_uids or ())
             actions.update_details(
                 uid,
                 args.name or editor.w.local_data.regions[uid].name,

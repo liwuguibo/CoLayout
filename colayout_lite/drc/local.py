@@ -25,10 +25,15 @@ def run(w,technology,profile,region,*,job_id=None,checkpoint=lambda:None,scope_i
     rules=[r for r in profile.rules if r.enabled]
     halo=max([profile.local_halo_um]+[r.value for r in rules if r.kind!='area'])*scale
     from .scope import selection
-    allowed,scope=selection(w,region,scope_id)
+    allowed,scope=selection(w,region,scope_id,technology=technology)
     from ..scope_state import fingerprint
     scope['fingerprint']=fingerprint(w,scope['region_id'])
     physical,objects,warnings,roi,context=extract(w,technology,region,halo,checkpoint,owner_filter=allowed)
+    exempt_set=set(scope.get('exempt_obstacle_ids',()))
+    exempt_phys=[]
+    if exempt_set:
+        exempt_phys,exempt_objs,exempt_warns,_,_=extract(w,technology,region,halo,checkpoint,owner_filter=exempt_set)
+        objects.update(exempt_objs);warnings.extend(exempt_warns)
     from .scope import pin_context
     interfaces=pin_context(w,scope['native_instance_ids'],context,checkpoint)
     scope['interface_context_primitives']=len(interfaces)
@@ -38,11 +43,11 @@ def run(w,technology,profile,region,*,job_id=None,checkpoint=lambda:None,scope_i
     # primitive rules need these expensive, workspace-wide layer unions.
     needed={name for rule in rules for name in (rule.layer,rule.other_layer) if name}
     direct_unions={layer:unary_union(gs) for layer,gs in direct_layers.items() if layer in needed}
-    physical+=interfaces
+    physical+=interfaces+exempt_phys
     index=AssociationIndex(physical)
     layers=defaultdict(list)
     for row in physical:layers[row.layer].append(row)
-    context_layers={row.layer for row in interfaces}
+    context_layers={row.layer for row in interfaces}|{row.layer for row in exempt_phys}
     # Preserve the original union input/order for layers with PIN context;
     # every other layer already has exactly the required union.
     unions={name:(unary_union([r.geometry for r in rows]) if name in context_layers else direct_unions[name])
@@ -115,6 +120,52 @@ def run(w,technology,profile,region,*,job_id=None,checkpoint=lambda:None,scope_i
                 if missing.area>1e-6:
                     distance=row.geometry.distance(enclosing.boundary)/scale if enclosing.covers(row.geometry) else 0
                     emit(rule,row.geometry,distance,{'missing_enclosure_area_um2':missing.area/(scale*scale)})
+    if exempt_set:
+        from ..regions.query import object_net
+        from ..pin_geometry import cached_pin_geometry
+        from ..inspection_data import terminal_net
+        exempt_inst_pins=defaultdict(list)
+        if w.baseline.pins:
+            for pin in w.baseline.pins:
+                puid=pin.get('instance_uid')
+                if puid not in exempt_set or puid not in objects or puid not in w.baseline.objects:continue
+                plpp=tuple(pin.get('lpp',()))[:1]
+                if not plpp:continue
+                pnet=terminal_net(w,puid,pin.get('terminal'))
+                if pnet is None:continue
+                try:pg=cached_pin_geometry(w.baseline,pin,w.baseline.objects[puid].placement,objects[puid].placement)
+                except (ValueError,KeyError,TypeError):continue
+                exempt_inst_pins[(puid,plpp[0])].append((pnet,pg))
+        exempt_by_layer=defaultdict(list)
+        for row in exempt_phys:exempt_by_layer[row.layer].append(row)
+        for row in physical:
+            if row.owner not in allowed:continue
+            for ex_row in exempt_by_layer.get(row.layer,()):
+                if row.owner==ex_row.owner:continue
+                touch=row.geometry.intersection(ex_row.geometry)
+                if touch.is_empty or (touch.area<=1e-9 and touch.length<=1e-9):continue
+                row_net=object_net(objects.get(row.owner))
+                ex_obj=objects.get(ex_row.owner)
+                ex_net=object_net(ex_obj) if ex_obj else None
+                if row_net is not None and row_net==ex_net:continue
+                if row_net is not None and ex_obj and ex_obj.kind in ('inst','mosaic'):
+                    same_net_pin_union=[pg for pnet,pg in exempt_inst_pins.get((ex_row.owner,row.layer),()) if pnet==row_net]
+                    if same_net_pin_union and unary_union(same_net_pin_union).covers(touch):continue
+                clipped=touch.intersection(roi)
+                if clipped.is_empty:continue
+                parts=list(clipped.geoms) if hasattr(clipped,'geoms') else [clipped]
+                for part in parts:
+                    if part.is_empty:continue
+                    key=digest(['exempt.short',bounds(part),coordinates(part)])
+                    if key in seen:continue
+                    seen.add(key)
+                    if len(markers)>=profile.max_markers:truncated=True;break
+                    nearby=part.buffer(1)
+                    refs=associate(index,objects,nearby)
+                    markers.append(Marker(id=key[:24],rule_id='exempt.short',message='直属图形与只读豁免对象重叠或接触（禁止短接或侵占豁免几何）',severity='error',
+                        kind='polygon' if coordinates(part) else 'box',points=coordinates(part),bbox=bounds(part),
+                        layers=(row.layer,),objects=refs,association='local_geometry',
+                        details={'direct_owner':row.owner,'exempt_owner':ex_row.owner,'direct_net':row_net,'exempt_net':ex_net}))
     if not rules:warnings.append({'kind':'no_enabled_rules','message':'没有启用本地规则，不能据此判为通过。'})
     from .design_warnings import run as design_warnings
     advice=design_warnings(w,technology,profile.design_warnings,region,checkpoint=checkpoint,owner_filter=allowed)
@@ -135,6 +186,13 @@ def run(w,technology,profile,region,*,job_id=None,checkpoint=lambda:None,scope_i
     # Advice cannot consume error-check capacity or make a completed error
     # check fail solely because additional warning markers were omitted.
     markers.extend(contacts)
+    adv=profile.advanced_rules
+    has_advanced=any((adv.prl_spacing,adv.eol_spacing,adv.short_edges,adv.wide_metal_cuts))
+    if has_advanced:
+        from .advanced import run_advanced
+        adv_markers,adv_cov=run_advanced(w,technology,profile,physical,objects,allowed,roi,unions,direct_unions,index,
+            seen=seen,checkpoint=checkpoint,limit=max(0,profile.max_markers-len(markers)))
+        markers.extend(adv_markers);truncated=truncated or adv_cov['truncated']
     return Result(job_id=job_id or uuid4().hex,engine='local',**stamp(w),profile_digest=profile.fingerprint(),
         technology_fingerprint=technology.native_fingerprint,configuration_id=technology.configuration_id,dbu_per_micron=scale,region=region,context_bbox=bounds(context),markers=tuple(markers),
         coverage={'scope':scope,'rule_ids':[r.id for r in rules],'warnings':warnings,'truncated':truncated,

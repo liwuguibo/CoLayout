@@ -24,8 +24,14 @@ def checked_operations(proposal, problem, p):
         if shape.kind not in ('rect','path','stdVia') or shape.net_intent not in known:
             raise LiteError('PLUGIN_SHAPE_NOT_ALLOWED','插件只可新增已知网络的矩形、正交路径和标准过孔。')
         if shape.kind=='stdVia':
-            if shape.via_definition not in {v.name for v in problem.via_rules} or shape.orientation!='R0' or shape.via_parameters:
-                raise LiteError('PLUGIN_VIA_NOT_ALLOWED','仅支持冻结默认尺寸的 R0 标准过孔。')
+            if shape.via_definition not in {v.name for v in problem.via_rules} or shape.orientation!='R0':
+                raise LiteError('PLUGIN_VIA_NOT_ALLOWED','仅支持冻结默认尺寸的 R0 标准过孔或正整数切孔阵列。')
+            if shape.via_parameters:
+                if set(shape.via_parameters)-{'cutRows','cutColumns'} or any(
+                    not isinstance(v,int) or isinstance(v,bool) or v<1 or v>16
+                    for v in shape.via_parameters.values()
+                ):
+                    raise LiteError('PLUGIN_VIA_NOT_ALLOWED','仅支持冻结默认尺寸的 R0 标准过孔或正整数切孔阵列。')
         elif shape.lpp not in {(l,'drawing') for l in layers}:
             raise LiteError('PLUGIN_LAYER_NOT_ALLOWED')
         elif shape.kind=='path' and (shape.style!='extendExtend' or shape.begin_extension or shape.end_extension or

@@ -205,12 +205,19 @@ def create(editor, args, rules=None, *, cancelled=None):
 
     checkpoint()
     region_model = Region(bbox=((a, b), (c, d)))
-    allowed, scope = selection(editor.w, region_model, editor.scope_id)
+    allowed, scope = selection(editor.w, region_model, editor.scope_id, technology=profile)
     halo = clearance + profile.grid
     physical, objects, warnings, _, context = extract(
         editor.w, profile, region_model, halo, checkpoint, owner_filter=allowed
     )
     physical += pin_context(editor.w, scope['native_instance_ids'], context, checkpoint)
+    exempt_set = set(scope.get('exempt_obstacle_ids', ()))
+    if exempt_set:
+        exempt_phys, _, exempt_warns, _, _ = extract(
+            editor.w, profile, region_model, halo, checkpoint, owner_filter=exempt_set
+        )
+        physical += exempt_phys
+        warnings.extend(exempt_warns)
     if warnings:
         raise LiteError('POUR_GEOMETRY_INCOMPLETE', '范围内存在不完整或不可用的几何，不能安全铺铜。', warnings=warnings)
     target_rows = [row for row in physical if row.layer == args.lpp[0] and row.owner in targets]

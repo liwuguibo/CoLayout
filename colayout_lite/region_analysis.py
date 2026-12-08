@@ -61,9 +61,11 @@ def connectivity(graph):
     rows = []
     for name, ids in sorted(nets.items()):
         from .interface_contacts import component_count
+        by_id={pin['id']:pin for pin in graph['pins']}
         components = set().union(*(graph['pin_components'].get(pid, set()) for pid in ids))
         optional=graph.get('optional_pin_ids',set())
-        missing = [pid for pid in ids if not graph['pin_components'].get(pid) and pid not in optional]
+        substrate={pid for pid in ids if by_id[pid].get('substrate_bulk')}
+        missing = [pid for pid in ids if not graph['pin_components'].get(pid) and pid not in optional and pid not in substrate]
         partial = sorted((set(ids) & graph['partial_pin_ids'])-optional)
         links=[g for g in graph.get('interface_contact_groups',[]) if g['net']==name]
         count=component_count(components,links)

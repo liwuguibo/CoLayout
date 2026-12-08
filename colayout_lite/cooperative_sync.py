@@ -724,15 +724,23 @@ def _without_deferred_creations(local_data, deferred_created_uids: set[str]):
     """Strip UIDs created only in deferred scopes from region membership during partial tx validation."""
     if not deferred_created_uids:
         return local_data
-    regions = {
-        rid: region.model_copy(
-            update={'object_uids': tuple(u for u in region.object_uids if u not in deferred_created_uids)}
-        )
-        if any(u in deferred_created_uids for u in region.object_uids)
-        else region
-        for rid, region in local_data.regions.items()
-    }
-    return local_data.model_copy(update={'regions': regions})
+    regions = {}
+    for rid, region in local_data.regions.items():
+        has_obj = any(u in deferred_created_uids for u in region.object_uids)
+        has_ex = any(u in deferred_created_uids for u in region.exempt_uids)
+        if has_obj or has_ex:
+            updates = {}
+            if has_obj:
+                updates['object_uids'] = tuple(u for u in region.object_uids if u not in deferred_created_uids)
+            if has_ex:
+                updates['exempt_uids'] = tuple(u for u in region.exempt_uids if u not in deferred_created_uids)
+            regions[rid] = region.model_copy(update=updates)
+        else:
+            regions[rid] = region
+    updates = {'regions': regions}
+    if any(u in deferred_created_uids for u in local_data.exempt_uids):
+        updates['exempt_uids'] = tuple(u for u in local_data.exempt_uids if u not in deferred_created_uids)
+    return local_data.model_copy(update=updates)
 
 
 def rebase_workspace_onto_virtuoso(
@@ -843,6 +851,18 @@ def rebase_workspace_onto_virtuoso(
         if op.uid in deferred_uids or (op.action == 'delete_guard' and op.uid in deferred_groups)
     )
 
+    referenced_exempt={uid for r in w.local_data.regions.values() for uid in r.exempt_uids}
+    region_bboxes=[r.bbox for r in w.local_data.regions.values()]
+    def keep_exempt(uid):
+        if uid not in delta['deleted']:return True
+        if uid in referenced_exempt:return True
+        obj=w.baseline.objects.get(uid)
+        if obj is None:return False
+        b=object_bounds(w,obj,profile)
+        if b is None:return False
+        return any(overlaps(rb,b) for rb in region_bboxes)
+    pruned_exempt=tuple(u for u in w.local_data.exempt_uids if keep_exempt(u))
+    pruned_local=w.local_data.model_copy(update={'exempt_uids':pruned_exempt})
     full_rebased_w = w.model_copy(
         update={
             'baseline': merged_baseline,
@@ -850,6 +870,7 @@ def rebase_workspace_onto_virtuoso(
             'layout_connectivity': merged_connectivity,
             'operations': all_ops,
             'guard_previews': full_previews,
+            'local_data': pruned_local,
             'revision': w.revision + 1 if not same_snapshot(w.baseline, current) else w.revision,
             'state': 'editing' if all_ops else 'clean',
         }
@@ -874,7 +895,7 @@ def rebase_workspace_onto_virtuoso(
     deferred_created_uids = {
         uid for uid in created_uids if scope_by_uid[uid] not in selected_scopes
     }
-    tx_local_data = _without_deferred_creations(w.local_data, deferred_created_uids)
+    tx_local_data = _without_deferred_creations(pruned_local, deferred_created_uids)
     tx_w = full_rebased_w.model_copy(
         update={
             'local_data': tx_local_data,

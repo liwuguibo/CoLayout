@@ -252,3 +252,110 @@ def test_routing_refuses_unescaped_pin_then_uses_manual_metal_access(access_tech
             checked_operations(Proposal(title='invalid',shapes=(rect(1000,2100,1400,2140,forbidden,net='N'),)),problem,e.profile)
     with pytest.raises(LiteError,match='PLUGIN_VIA_NOT_ALLOWED'):
         checked_operations(Proposal(title='invalid',shapes=(Shape(kind='stdVia',via_definition='GATE',origin=(1250,2040),net_intent='N'),)),problem,e.profile)
+
+
+def test_mixed_metal_and_poly_pin_routes_on_metal_without_gate_error(access_tech):
+    w=access_workspace(access_tech,'PO',exposed=True)
+    extra={**w.baseline.pins[0],'lpp':['PO','drawing']}
+    w=w.model_copy(update={'baseline':w.baseline.model_copy(update={'pins':[extra,*w.baseline.pins]})})
+    e=Editor(w,access_tech)
+    pin=InterfacePin(id='OUT',name='OUT',net='N',lpp=('M1','drawing'),bbox=((1960,2000),(2040,2080)),fixed=True)
+    region=OperationRegion(id='R',name='mixed gate pin',bbox=((800,1800),(2100,2400)),object_uids=tuple(projected(e.w)),pins={'OUT':pin})
+    e.w=e.w.model_copy(update={'local_data':LocalData(regions={'R':region})});e.scope_id='R'
+    drc=DrcProfile(id='test',technology_fingerprint=access_tech.native_fingerprint,rules=tuple(
+        Rule(id=l+k,kind=k,layer=l,value=v) for l in ('M1','M2') for k,v in [('width',.04),('spacing',.02)]))
+    problem=prepare(e.w,e.profile,drc,'R',layers=['M1'])
+    result=generate(problem,'builtin.astar')
+    assert any(validate(e.w,e.profile,drc,problem,c)['status']=='ready' for c in result.candidates)
+
+
+def test_pwell_only_bulk_pin_does_not_block_routing_preparation(access_tech):
+    w=access_workspace(access_tech,'PW',exposed=False)
+    inst=w.layout_connectivity.instances['mos']
+    term_s=Terminal(name='S',net='VSS')
+    pin_s={**w.baseline.pins[0],'terminal':'S','lpp':['M1','drawing']}
+    pin_b={**w.baseline.pins[0],'terminal':'B','lpp':['PW','drawing']}
+    inst=inst.model_copy(update={'terminals':{'B':Terminal(name='B',net='VSS'),'S':term_s}})
+    w=w.model_copy(update={'baseline':w.baseline.model_copy(update={'pins':[pin_s,pin_b]}),
+        'layout_connectivity':w.layout_connectivity.model_copy(update={'instances':{'mos':inst},'ports':{'VSS':Terminal(name='VSS',net='VSS')}})})
+    e=Editor(w,access_tech)
+    pin=InterfacePin(id='OUT',name='OUT',net='VSS',lpp=('M1','drawing'),bbox=((1960,2000),(2040,2080)),fixed=True)
+    region=OperationRegion(id='R',name='pwell bulk pin',bbox=((800,1800),(2100,2400)),object_uids=tuple(projected(e.w)),pins={'OUT':pin})
+    e.w=e.w.model_copy(update={'local_data':LocalData(regions={'R':region})});e.scope_id='R'
+    drc=DrcProfile(id='test',technology_fingerprint=access_tech.native_fingerprint,rules=tuple(
+        Rule(id=l+k,kind=k,layer=l,value=v) for l in ('M1','M2') for k,v in [('width',.04),('spacing',.02)]))
+    problem=prepare(e.w,e.profile,drc,'R',layers=['M1'])
+    assert not any(row['pin_id'].endswith(':B') for row in problem.coverage['connectivity'].get('pin_issues',[]))
+    assert any(validate(e.w,e.profile,drc,problem,c)['status']=='ready' for c in generate(problem,'builtin.astar').candidates)
+
+
+def body_tied_well_workspace(p,*,b_layer='NW',b_bbox=((200,0),(300,80)),s_net='VDD',b_net='VDD',two_contacts=False):
+    w=instance_workspace(p,pin_layer='M1');display=deepcopy(w.baseline.display);master=display['nodes']['master']
+    master[9]=[['nw','nw',False,None,'rect','NW/drawing',[[0,0],[300,80]],[]]]
+    if not two_contacts:
+        master[9].append(['m1','m1',False,None,'rect','M1/drawing',[[0,0],[300,80]],[]])
+    origins=(50,250) if two_contacts else (50,)
+    for k,ox in enumerate(origins):
+        for i,f in enumerate(via_figures(Shape(kind='stdVia',via_definition='WELL',origin=(ox,40)),p)):
+            master[9].append([f'w{k}-{i}',f'w{k}-{i}',False,None,'rect','/'.join(f['lpp']),f['bbox'],[]])
+    master[8]=[['S','inputOutput','S',[]],['B','inputOutput','B',[]]]
+    styles={row['layer']:row for row in p.layers if row['purpose']=='drawing'}
+    display['styles']=[[l+'/drawing',[[l,'drawing'],None,1,True,r['material'],None,None,None,None,None]] for l,r in styles.items()]
+    s_pin={**deepcopy(w.baseline.pins[0]),'terminal':'S'}
+    (x,y),(xx,yy)=b_bbox
+    b_pin={**deepcopy(w.baseline.pins[0]),'terminal':'B','pin_index':1,'lpp':[b_layer,'drawing'],
+        'local_bbox':[[x,y],[xx,yy]],'bbox':[[x+1000,y+2000],[xx+1000,yy+2000]]}
+    obj=w.baseline.objects['mos'].model_copy(update={'bbox':((1000,2000),(1300,2080))})
+    terminals={'S':Terminal(name='S',net=s_net),'B':Terminal(name='B',net=b_net)}
+    ports={n:Terminal(name=n,net=n) for n in {s_net,b_net}-{None}}
+    conn=LayoutConnectivity(source=ViewRef(library='L',cell='C',view='layout',session='s',counter='1'),
+        instances={'mos':LayoutInstance(uid='mos',name='M.1',master=('L','mos','layout'),black_box=False,terminals=terminals)},
+        ports=ports)
+    return w.model_copy(update={'baseline':w.baseline.model_copy(update={'display':display,'pins':[s_pin,b_pin],'objects':{'mos':obj}}),
+        'layout_connectivity':conn})
+
+
+@pytest.mark.parametrize('b_layer',['NW','M1'])
+def test_body_tied_pmos_internal_well_contact_joins_source_and_bulk(access_tech,b_layer):
+    w=body_tied_well_workspace(access_tech,b_layer=b_layer,s_net='VDD',b_net='VDD')
+    graph=build_scope_graph(w,access_tech,None)
+    s_comps=graph['pin_components']['mos:S'];b_comps=graph['pin_components']['mos:B']
+    assert s_comps and s_comps==b_comps
+    comp=next(iter(s_comps))
+    assert {'M1','NW'}<={n['layer'] for n in graph['nodes'] if n['component_id']==comp}
+    assert not connectivity(graph)['shorts']
+    report=check_connectivity(w,access_tech,intent({'VDD':['M.1.S','M.1.B']},{'M.1':'mos'}),{})
+    assert report['status']=='pass' and not report['opens'] and not report['shorts']
+    pin=InterfacePin(id='OUT',name='OUT',net='VDD',lpp=('M1','drawing'),bbox=((1960,2000),(2040,2080)),fixed=True)
+    region=OperationRegion(id='R',name='body tied pmos',bbox=((800,1800),(2100,2400)),object_uids=tuple(projected(w)),pins={'OUT':pin})
+    w_reg=w.model_copy(update={'local_data':LocalData(regions={'R':region})})
+    drc=DrcProfile(id='test',technology_fingerprint=access_tech.native_fingerprint,rules=tuple(
+        Rule(id=l+k,kind=k,layer=l,value=v) for l in ('M1','M2') for k,v in [('width',.04),('spacing',.02)]))
+    problem=prepare(w_reg,access_tech,drc,'R',layers=['M1'])
+    assert not problem.coverage['connectivity']['shorts']
+    assert not any(row['pin_id'].endswith(':B') for row in problem.coverage['connectivity'].get('pin_issues',[]))
+
+
+def test_multi_net_nwell_resistor_does_not_short_distinct_terminals(access_tech):
+    w=body_tied_well_workspace(access_tech,b_layer='M1',b_bbox=((200,0),(300,80)),s_net='N',b_net='P',two_contacts=True)
+    graph=build_scope_graph(w,access_tech,None)
+    assert not (graph['pin_components']['mos:S'] & graph['pin_components']['mos:B'])
+    assert not connectivity(graph)['shorts']
+    report=check_connectivity(w,access_tech,intent({'N':['M.1.S'],'P':['M.1.B']},{'M.1':'mos'}),{})
+    assert not report['shorts']
+
+
+@pytest.mark.parametrize('s_net,b_net',[('VDD',None),(None,None)])
+def test_multi_terminal_well_domain_stays_fail_closed_when_net_unknown(access_tech,s_net,b_net):
+    from shapely.geometry import box
+    from colayout_lite.conduction_domains import access_domains
+    from colayout_lite.conduction_rules import ConductionRules
+    rules=ConductionRules(access_tech)
+    nodes=[{'owner':'mos','layer':'NW','geometry':box(0,0,300,80)},
+        {'owner':'mos','layer':'M1','geometry':box(0,0,100,80)}]
+    links=[(0,1,box(30,20,70,60),{'layers':['NW','M1']})]
+    pins=[{'name':'S','net':s_net,'figures':[('M1',box(0,0,100,80))]},
+        {'name':'B','net':b_net,'figures':[('NW',box(200,0,300,80))]}]
+    master=[None]*9;master[8]=[['S','inputOutput','S',[]],['B','inputOutput','B',[]]]
+    allowed,_=access_domains(nodes,links,{1},pins,master,rules)
+    assert not allowed

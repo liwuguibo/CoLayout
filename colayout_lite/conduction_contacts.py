@@ -38,7 +38,7 @@ def contact_links(rows,nodes,rules,objects,*,contacts=None,evidence_cuts=None):
             key=(row.owner,row.layer,g.wkb)
             if key in seen:continue
             seen.add(key);obj=objects.get(row.owner)
-            explicit=obj.shape.via_definition if obj and obj.kind=='stdVia' else None
+            explicit=(obj.shape.via_definition if obj.shape is not None else obj.attributes.get('definition')) if obj and obj.kind=='stdVia' else None
             candidates=[r for r in by_cut[row.layer] if rules.accepts_definition(r,explicit)]
             active=[];matched=[]
             # Keep ambiguous metal-only cut mappings fail-closed, as before.

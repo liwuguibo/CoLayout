@@ -26,6 +26,24 @@ def shape_figures(value, problem):
     if value.kind == 'stdVia':
         via=next((v for v in problem.via_rules if v.name==value.via_definition),None)
         if via is None:raise ValueError('Via is outside selected layer graph')
+        if value.via_parameters and via.cut_width and via.cut_height and via.cut_spacing_xy and via.layer1 and via.layer2:
+            rows = int(value.via_parameters.get('cutRows', 1))
+            cols = int(value.via_parameters.get('cutColumns', 1))
+            w, h = via.cut_width, via.cut_height
+            sx, sy = via.cut_spacing_xy
+            spanx = w * cols + sx * (cols - 1)
+            spany = h * rows + sy * (rows - 1)
+            ox, oy = value.origin
+            figs = []
+            for r in range(rows):
+                for c in range(cols):
+                    cx = ox - spanx / 2 + c * (w + sx)
+                    cy = oy - spany / 2 + r * (h + sy)
+                    figs.append((via.cut_layer, box(cx, cy, cx + w, cy + h)))
+            for layer, enc in ((via.layer1, via.layer1_enc), (via.layer2, via.layer2_enc)):
+                ex, ey = enc or (0, 0)
+                figs.append((layer, box(ox - spanx / 2 - ex, oy - spany / 2 - ey, ox + spanx / 2 + ex, oy + spany / 2 + ey)))
+            return figs
         return [(f.layer, affinity.translate(decode(f.geometry), *value.origin)) for f in via.footprints]
     if value.kind == 'rect':return [(value.lpp[0], box(*value.bbox[0], *value.bbox[1]))]
     return [(value.lpp[0], LineString(value.points).buffer(value.width / 2, cap_style='square', join_style='mitre'))]

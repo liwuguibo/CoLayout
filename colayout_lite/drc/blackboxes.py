@@ -8,7 +8,7 @@ from .remote_deck import validate_windows
 
 
 def server_scope(workspace, technology, region, scope_id=...):
-    _, scope = selection(workspace, region, scope_id)
+    _, scope = selection(workspace, region, scope_id, technology=technology)
     from ..scope_state import fingerprint
     scope['fingerprint']=fingerprint(workspace,scope['region_id'])
     objects = projected(workspace)
@@ -42,5 +42,5 @@ def association_materials(workspace, technology, region, halo, scope_info=None):
 
     allowed = None
     if scope_info is not None:
-        allowed, _ = selection(workspace, region, scope_info['region_id'])
+        allowed, _ = selection(workspace, region, scope_info['region_id'], technology=technology)
     return extract(workspace, technology, region, halo, owner_filter=allowed)

@@ -57,6 +57,7 @@ def render(panel, uid, ids):
     render_details(panel, context)
     editable = render_permissions(panel, context)
     render_policy(panel, context, editable)
+    render_exempt(panel, context, editable)
 
 
 def render_common(panel, c):
@@ -200,6 +201,8 @@ def render_details(panel, c):
             lines.append(f'尺寸 · {(xx - x) / scale:g} × {(yy - y) / scale:g} µm')
         if region:
             lines.append(f'{len(region.object_uids)} 个直属对象 · {len(region.pins)} 个接口 PIN')
+            if region.exempt_uids:
+                lines.append(f'豁免对象 · {len(region.exempt_uids)} 项（Agent 只读）')
             from ..regions.query import boundary
 
             pending = boundary(w, region.id).get('deferred', [])
@@ -213,6 +216,10 @@ def render_details(panel, c):
             panel.name.setText(region.name)
         if native and native.placement:
             lines.append('方向 · ' + native.placement.orientation)
+        if native:
+            from ..regions.query import all_exempt_uids
+            if uid in all_exempt_uids(w):
+                lines.append('操作区豁免 · 是（Agent 只读）')
         panel.details.setText('\n'.join(lines))
         if owner != e.scope_id and uid != e.scope_id:
             panel.hint.setText('当前仅查看属性。进入所属层后可编辑该对象。')
@@ -281,12 +288,15 @@ def render_permissions(panel, c):
             delete_ok = True
         except LiteError:
             pass
+    from ..region_tools import can_human_dissolve
     panel.remove.setEnabled(
         bool(
-            editable
+            region and can_human_dissolve(panel.window, uid)
+        ) or bool(
+            not region
+            and editable
             and uid != e.scope_id
-            and (region or delete_ok)
-            and not (region and _locked(e, uid, action='dissolve'))
+            and delete_ok
         )
     )
     active = e.work_sessions.for_region(region.id) if region else None
@@ -324,3 +334,61 @@ def render_policy(panel, c, editable):
             panel.layers.addItem(row)
     if region:
         panel._fill_pins(region, pin, editable)
+
+
+def render_exempt(panel, c, editable):
+    from ..regions.query import all_exempt_uids
+    e = c.editor
+    w = e.w
+    local = w.local_data
+    region = c.region
+    objects = projected(w)
+    candidates = tuple(c.selected_ids) if c.selected_ids else ((c.uid,) if c.uid else ())
+    physical_ids = [
+        u for u in candidates
+        if u in objects
+        and u not in w.baseline.text_owners
+        and u not in local.regions
+        and u not in local.markups
+        and u not in local.keepouts
+    ]
+    visible = (bool(region) or bool(physical_ids)) and not c.pin
+    panel.exempt_box.setVisible(visible)
+    if not visible:
+        return
+    if region:
+        panel.exempt_buttons_row.setVisible(False)
+        panel.region_exempt_list.setVisible(True)
+        panel.region_exempt_remove.setVisible(True)
+        exempt = region.exempt_uids
+        panel.exempt_status.setText(f'{len(exempt)} 个豁免对象' if exempt else '无豁免对象')
+        panel.region_exempt_remove.setEnabled(editable and bool(exempt) and not e.work_sessions._blocker(region.id, w))
+        with QSignalBlocker(panel.region_exempt_list):
+            panel.region_exempt_list.clear()
+            for euid in exempt:
+                obj = objects.get(euid)
+                name = obj.attributes.get('name', euid) if obj else euid
+                kind = obj.kind if obj else 'object'
+                item = QListWidgetItem(f'{name} · {kind}')
+                item.setData(Qt.ItemDataRole.UserRole, euid)
+                item.setToolTip(euid)
+                panel.region_exempt_list.addItem(item)
+        return
+    panel.exempt_buttons_row.setVisible(True)
+    panel.region_exempt_list.setVisible(False)
+    panel.region_exempt_remove.setVisible(False)
+    exempt_set = all_exempt_uids(w)
+    exempt_count = sum(1 for u in physical_ids if u in exempt_set)
+    if len(physical_ids) == 1:
+        panel.exempt_status.setText('已设为操作区豁免（Agent 只读）' if exempt_count else '未设为操作区豁免')
+    else:
+        panel.exempt_status.setText(f'已豁免 {exempt_count} / {len(physical_ids)} 个对象（Agent 只读）')
+    commands = getattr(getattr(panel.window, 'studio', None), 'commands', None)
+    if commands:
+        commands.refresh()
+        panel.exempt_add.setEnabled(commands.actions['exempt_add'].isEnabled())
+        panel.exempt_remove.setEnabled(commands.actions['exempt_remove'].isEnabled())
+    else:
+        writable = not panel.window.busy and w.state not in ('submitting', 'indeterminate', 'conflict') and not _locked(e, scope_id=e.scope_id)
+        panel.exempt_add.setEnabled(writable and exempt_count < len(physical_ids))
+        panel.exempt_remove.setEnabled(writable and exempt_count > 0)

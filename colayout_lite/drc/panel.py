@@ -126,6 +126,15 @@ class DrcPanel(QWidget):
         if ident:self.update_region()
         else:self.scope_label.setText('通信测试：手动检查范围')
 
+    def detach_region(self,ident=None):
+        if ident is not None and self.bound_region_id!=ident:return
+        if self.job_id:
+            jobs.cancel(self.job_id);self.job_id=None;self.cancel_button.setEnabled(False)
+        self.bound_region_id=None;self.region=None;self.clear()
+        for widget in (self.pick,self.view_region):widget.setVisible(not self.formal)
+        for edit in self.coords:edit.setReadOnly(False)
+        self.update_title();self.message.setText('原操作区已解散，检查已重置。')
+
     def picked(self,bounds):
         if not self.window.editor:return
         scale=self.window.editor.profile.dbu_per_micron
@@ -141,7 +150,9 @@ class DrcPanel(QWidget):
         try:
             if self.bound_region_id:
                 region=self.window.editor.w.local_data.regions.get(self.bound_region_id)
-                if region is None:raise ValueError('原操作区已解散，请重新选择操作区。')
+                if region is None:
+                    self.detach_region()
+                    return False
                 self.region=Region(bbox=region.bbox);scale=self.window.editor.profile.dbu_per_micron
                 for edit,value in zip(self.coords,(*region.bbox[0],*region.bbox[1])):edit.setText(f'{value/scale:g}')
                 self.scope_label.setText('检查范围 · '+region.name if self.formal else '检查操作区：'+region.name+'\n'+region.id)
@@ -192,6 +203,8 @@ class DrcPanel(QWidget):
 
     def poll(self):
         self.refresh_profile()
+        if self.bound_region_id and self.window.editor and self.bound_region_id not in self.window.editor.w.local_data.regions:
+            self.detach_region(self.bound_region_id)
         if self.job_id:
             try:
                 if self.activity.outcome!='running':self.activity.start()

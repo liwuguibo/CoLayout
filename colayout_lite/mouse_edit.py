@@ -305,6 +305,9 @@ class MouseEdit:
             menu=QMenu(self.window)
             menu.addAction(studio.commands.actions['fit'])
             menu.addAction(studio.commands.actions['copy_task_context'])
+            studio.commands.refresh()
+            if studio.commands.actions['dissolve'].isEnabled():
+                menu.addAction(studio.commands.actions['dissolve'])
             if self.window.inspection.trace:
                 menu.addAction(studio.commands.actions['clear_net'])
             if getattr(self.window,'ruler',None) and self.window.ruler.current_rulers():
@@ -334,7 +337,12 @@ class MouseEdit:
             action.triggered.connect(lambda:self.set_resize_enabled(not bool(self.resize_target)));menu.addSeparator()
         if studio:
             if selected_ids:
-                for key in ('rotate','mirror_h','mirror_v','delete','dissolve'):menu.addAction(studio.commands.actions[key])
+                from .editor import projected
+                objs=projected(self.window.editor.w)
+                keys=['rotate','mirror_h','mirror_v','delete','dissolve']
+                if any(uid in objs for uid in selected_ids):
+                    keys.extend(('exempt_add','exempt_remove'))
+                for key in keys:menu.addAction(studio.commands.actions[key])
         else:
             for label,key in [('旋转 90°','rotate'),('左右镜像','mirror_h'),('上下镜像','mirror_v'),('删除互连','delete')]:
                 action=menu.addAction(label);action.triggered.connect(lambda _=False,k=key:self.command(k))

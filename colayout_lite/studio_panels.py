@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
     QLineEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QAbstractItemView,
     QScrollArea, QFrame, QComboBox, QDoubleSpinBox, QListWidget,
-    QListWidgetItem,
+    QListWidgetItem, QMenu,
 )
 
 from .editor import projected
@@ -51,6 +51,8 @@ class StudioHierarchy(QWidget):
         self.tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tree.itemClicked.connect(self._choose)
         self.tree.itemDoubleClicked.connect(self._enter)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._context_menu)
         layout.addWidget(self.tree, 1)
         self.hint = QLabel('单击查看属性 · 双击进入本地模块')
         self.hint.setObjectName('studioMuted')
@@ -135,6 +137,34 @@ class StudioHierarchy(QWidget):
         elif uid in self.window.editor.w.local_data.regions:
             panel.activate_uid(uid)
 
+    def _context_menu(self, pos):
+        e = self.window.editor
+        if not e:
+            return
+        item = self.tree.itemAt(pos)
+        if not item:
+            return
+        uid = item.data(0, Qt.ItemDataRole.UserRole)
+        if uid not in e.w.local_data.regions:
+            return
+        menu = QMenu(self)
+        enter_act = menu.addAction('进入模块')
+        enter_act.setEnabled(uid != e.scope_id and not self.window.busy)
+        enter_act.triggered.connect(lambda: self.window.region_panel.activate_uid(uid))
+        from .region_tools import can_human_dissolve, human_dissolve_region
+        dissolve_act = menu.addAction('解散操作区')
+        dissolve_act.setEnabled(can_human_dissolve(self.window, uid))
+        dissolve_act.triggered.connect(lambda: self._dissolve_from_tree(uid))
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _dissolve_from_tree(self, uid):
+        from .region_tools import human_dissolve_region
+        try:
+            human_dissolve_region(self.window, uid)
+            self.window.status.setText('操作区已解散，内部版图与子模块保留；Ctrl+Z 可撤销。')
+        except Exception as exc:
+            self.window.status.setText(str(exc))
+
 
 class StudioInspector(QWidget):
     """Contextual properties. Commands retain shared validation and undo."""
@@ -190,7 +220,7 @@ class StudioInspector(QWidget):
         self.details.setObjectName('propertyDetails')
         form.addWidget(self.details)
 
-        from .presentation.inspector_sections import build_region,build_geometry,build_pin,build_policy
+        from .presentation.inspector_sections import build_region,build_geometry,build_pin,build_policy,build_exempt
         build_region(self,form)
 
         build_geometry(self,form)
@@ -198,6 +228,8 @@ class StudioInspector(QWidget):
         build_pin(self,form)
 
         build_policy(self,form)
+
+        build_exempt(self,form)
 
         self.hint = QLabel()
         self.hint.setObjectName('studioMuted')
@@ -308,8 +340,8 @@ class StudioInspector(QWidget):
         ids = self.window.human.ids()
         return ids[0] if len(ids) == 1 else None
 
-    def _run(self, action):
-        if self.window.busy:
+    def _run(self, action, *, allow_busy=False):
+        if self.window.busy and not allow_busy:
             return
         try:
             action()
@@ -369,7 +401,9 @@ class StudioInspector(QWidget):
         uid = self._uid()
         e = self.window.editor
         if uid in e.w.local_data.regions:
-            self._run(lambda: RegionActions(e).dissolve(uid))
+            from .region_tools import human_dissolve_region
+            if not getattr(self.window, 'communication_active', False):
+                self._run(lambda: human_dissolve_region(self.window, uid), allow_busy=True)
         elif uid in e.w.local_data.markups or uid in e.w.local_data.keepouts:
             self._run(lambda: RegionActions(e).remove_box(uid))
         else:
@@ -437,3 +471,11 @@ class StudioInspector(QWidget):
         target = self._policy_target
         if target:
             self._run(lambda: set_blocked_layers(self.window.editor, *target, layers))
+
+    def remove_region_exempt(self):
+        e=self.window.editor;uid=self._uid()
+        if not e or uid not in e.w.local_data.regions:return
+        items=[self.region_exempt_list.item(i) for i in range(self.region_exempt_list.count()) if self.region_exempt_list.item(i).isSelected()]
+        uids=[item.data(Qt.ItemDataRole.UserRole) for item in items]
+        if uids:
+            self._run(lambda: RegionActions(e).set_exempt(uids,exempt=False))

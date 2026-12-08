@@ -55,10 +55,26 @@ class FrameEdit:
                 changes['pins']=fit_resized_pins(row.model_copy(update=changes),self.editor.profile,w.local_data.keepouts.values())
             # Resizing is not another marquee import. Keep outsiders outside.
             owners=owner_map(w)
+            external_owners={None}
+            anc=row.parent_id
+            while anc is not None and anc in w.local_data.regions:
+                external_owners.add(anc);anc=w.local_data.regions[anc].parent_id
+            exempt_pool=set(w.local_data.exempt_uids)|set(row.exempt_uids)
+            for rid in external_owners:
+                if rid is not None and rid in w.local_data.regions:
+                    exempt_pool.update(w.local_data.regions[rid].exempt_uids)
+            new_exempt=set()
             for uid,obj in projected(w).items():
-                if owners.get(uid)!=row.parent_id or obj.kind not in ('inst','mosaic'):continue
+                if uid in w.baseline.text_owners:continue
+                owner_id=owners.get(uid)
+                if uid in exempt_pool and owner_id in external_owners:
+                    b=object_bounds(w,obj,self.editor.profile)
+                    if b and (contains(bbox,b) or overlaps(bbox,b)):new_exempt.add(uid)
+                    continue
+                if owner_id!=row.parent_id or obj.kind not in ('inst','mosaic'):continue
                 b=object_bounds(w,obj,self.editor.profile)
                 if b and overlaps(bbox,b):raise LiteError('RESIZE_OVERLAPS_OBJECT','扩框不能吞入其他器件。',uid=uid)
+            changes['exempt_uids']=tuple(sorted(new_exempt))
         updated=row.model_copy(update=changes)
         values={**getattr(w.local_data,field),ident:updated}
         if field=='regions' and row.parent_id:

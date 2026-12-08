@@ -47,13 +47,15 @@ def prepare(w, p, drc, region_id, *, request_id=None, layer_pair=None, layers=No
     from ..conduction_rules import ConductionRules
     conduction=ConductionRules(p);all_metals=conduction.metals
     gate_pins=[{'name':pin['label'],'net':pin['net'],'layers':sorted({l for l,g in pin['figures']})}
-        for pin in graph['pins'] if any(l in conduction.gates for l,g in pin['figures'])]
+        for pin in graph['pins']
+        if any(l in conduction.gates for l,g in pin['figures'])
+        and not any(l in all_metals for l,g in pin['figures'])]
     if gate_pins:
         raise LiteError('ROUTING_GATE_PIN_UNSUPPORTED','当前本地规则不连接 Gate/GT 与金属。存在 Gate 层 PIN，自动布线无法完成；请在 Virtuoso 将端口定义在金属层后重新导入。',pins=gate_pins)
     metal_components={n['component_id'] for n in graph['nodes'] if n['layer'] in all_metals}
     missing_native=[{'id':pin['id'],'name':pin['label'],'net':pin['net'],'layers':sorted({l for l,g in pin['figures']}),
                      'unescaped_components':sorted(graph['pin_components'].get(pin['id'],set())-metal_components)}
-                    for pin in graph['pins'] if not pin['local'] and
+                    for pin in graph['pins'] if not pin['local'] and not pin.get('substrate_bulk') and
                     (not graph['pin_components'].get(pin['id']) or not graph['pin_components'][pin['id']]<=metal_components)]
     if missing_native:
         names='、'.join(row['name']+'（'+','.join(row['layers'])+'）' for row in missing_native[:8])
@@ -92,11 +94,36 @@ def prepare(w, p, drc, region_id, *, request_id=None, layer_pair=None, layers=No
     # Exact internal geometry is still retained as collision obstacles below.
     from .scope_materials import routing_materials, hidden_net_proofs
     materials = routing_materials(graph, physical, pair, cut_layers, direct,
-        hidden_net_proofs(w,p,region_id))
+        hidden_net_proofs(w,p,region_id), objects=objects)
     barriers = []
     for keep in w.local_data.keepouts.values():
         if box(*keep.bbox[0],*keep.bbox[1]).intersects(box(*region.bbox[0],*region.bbox[1])):
-            barriers.extend(Barrier(layer=l,geometry=mapping(box(*keep.bbox[0],*keep.bbox[1])),owner=keep.id) for l in keep.layers if l in pair)
+            barriers.extend(Barrier(layer=l,geometry=mapping(box(*keep.bbox[0],*keep.bbox[1])),owner=keep.id,no_repair_patch=True) for l in keep.layers if l in pair)
+    # Capacitor / marker-based device keepouts (own layers + layer above, forbid repair patches).
+    keepout_specs=list(drc.advanced_rules.device_keepouts)
+    if drc.mim_capacitor.status=='configured' and drc.mim_capacitor.lpp:
+        mim_layers=tuple(l for l in (drc.mim_capacitor.lower_metal,drc.mim_capacitor.upper_metal) if l)
+        from ..drc.models import DeviceKeepoutRule
+        if not any(tuple(k.marker_lpp)==tuple(drc.mim_capacitor.lpp) for k in keepout_specs):
+            keepout_specs.append(DeviceKeepoutRule(id='mim_keepout',marker_lpp=tuple(drc.mim_capacitor.lpp),
+                blocked_layers=mim_layers,block_layer_above=True,forbid_repair_patches=True,source=drc.mim_capacitor.source))
+    if keepout_specs:
+        stack=p.editor_defaults.get('metal_stack',[])
+        marker_map={tuple(k.marker_lpp):k for k in keepout_specs if k.enabled}
+        for uid,obj in objects.items():
+            if owners.get(uid)!=region_id or not obj.shape or obj.shape.kind not in ('rect','polygon','path','pathSeg'):continue
+            if tuple(obj.shape.lpp) not in marker_map:continue
+            spec=marker_map[tuple(obj.shape.lpp)]
+            ob=object_bounds(w,obj,p)
+            if ob is None:continue
+            geom=box(*ob[0],*ob[1])
+            blocked=list(spec.blocked_layers)
+            if spec.block_layer_above and blocked and stack:
+                top=max((stack.index(l) for l in blocked if l in stack),default=-1)
+                if 0<=top+1<len(stack):blocked.append(stack[top+1])
+            for l in dict.fromkeys(blocked):
+                if l in pair:
+                    barriers.append(Barrier(layer=l,geometry=mapping(geom),owner=uid,no_repair_patch=spec.forbid_repair_patches))
     for child in children(w,region_id):
         for layer in child.blocked_layers:
             if layer not in pair:continue
@@ -122,10 +149,12 @@ def prepare(w, p, drc, region_id, *, request_id=None, layer_pair=None, layers=No
         'source':w.circuit.source.model_dump(mode='json') if w.circuit else None,
         'instances':{row['qualified_name']:row for row in reference_rows(w.circuit,bindings)} if w.circuit else {},
         'bindings':[binding.model_dump(mode='json') for binding in bindings]}
+    intent_obj=w.local_data.analog_routing_intents.get(region_id)
+    analog_intent=intent_obj.model_dump(mode='json') if intent_obj else {}
     return RoutingProblem(request_id=request_id or uuid4().hex, source_digest=digest(w.model_dump(mode='json')),
         workspace_id=w.id,revision=w.revision,region_id=region_id,region_name=region.name,bounds=region.bbox,
         dbu_per_micron=scale,grid=p.grid,layers=rules,
-        schema_version='colayout-routing-problem-2',vias=vias,via=vias[0] if len(vias)==1 else None,
+        schema_version='colayout-routing-problem-3',vias=vias,via=vias[0] if len(vias)==1 else None,
         # Track combinations are implicit; memory is bounded by expanded search
         # states rather than by materializing this Cartesian product.
         limits={'grid_nodes':8000000,'search_states':500000,'shapes':3000,'candidates':3,'max_vias_per_branch':max(2,2*(len(pair)-1)),'heuristic_weight':1.4},
@@ -133,6 +162,8 @@ def prepare(w, p, drc, region_id, *, request_id=None, layer_pair=None, layers=No
                     'figures':[figure(layer,g).model_dump(mode='json') for layer,g in pin['figures']]} for pin in graph['pins']),
         groups=tuple(groups),materials=tuple(materials),barriers=tuple(barriers),
         devices=tuple({'id':u,'name':objects[u].attributes.get('name',u),'master':objects[u].attributes.get('master_key'),
-            'bounds':object_bounds(w,objects[u],p),'placement':objects[u].placement.model_dump(mode='json') if objects[u].placement else None} for u in device_ids),reference=reference,
+            'bounds':object_bounds(w,objects[u],p),'placement':objects[u].placement.model_dump(mode='json') if objects[u].placement else None,
+            'terminals':{t:term.net for t,term in w.layout_connectivity.instances[u].terminals.items()} if u in w.layout_connectivity.instances else {}} for u in device_ids),
+        reference=reference,analog_intent=analog_intent,
         coverage={'connectivity':report,'external_interfaces':external,'selected_layers':pair,'via_cut_width_rule_checked':cut_checked,
                   'limits':'Configured local rules only; no LVS, parasitic, EM, matching or signoff claim.'})

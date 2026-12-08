@@ -30,9 +30,11 @@ class Registry:
 
     def list(self):
         root=Path(__file__).parent
-        implementation=sha256(b''.join((root/name).read_bytes() for name in ('builtin.py','maze.py','geometry.py','fanout.py','layers.py','repair.py','reorder.py','port_escape.py'))).hexdigest()
+        files=[root/name for name in ('builtin.py','maze.py','geometry.py','fanout.py','layers.py','repair.py','reorder.py','port_escape.py')]
+        files.extend(sorted((root/'cleanroute').glob('*.py')))
+        implementation=sha256(b''.join(p.read_bytes() for p in files)).hexdigest()
         rows=[{'id':ident,'name':name,'version':'2.0','description':description,'builtin':True,
-               'digest':implementation,'timeout_seconds':180 if ident=='builtin.reorder' else 90} for ident,(name,_,description) in ALGORITHMS.items() if ident!='builtin.dijkstra']
+               'digest':implementation,'timeout_seconds':180 if ident in ('builtin.reorder','builtin.cleanroute') else 90} for ident,(name,_,description) in ALGORITHMS.items() if ident!='builtin.dijkstra']
         for path in self.paths():
             try:rows.append(descriptor(path))
             except Exception as exc:rows.append({'id':path,'name':Path(path).name,'manifest_path':path,'builtin':False,'error':str(exc)})

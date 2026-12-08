@@ -49,6 +49,19 @@ class RoutingRecord(LocalRecord):
     metrics: dict
 
 
+class AnalogRoutingIntent(LocalRecord):
+    """Optional region-scoped analog constraints for CleanRoute (currents, mirrors, matching)."""
+    supply_nets: tuple[str, ...] = ()
+    output_nets: tuple[str, ...] = ()
+    input_pair_source_nets: tuple[str, ...] = ()
+    matched_pairs: tuple[tuple[str, str], ...] = ()
+    self_mirrored_nets: tuple[str, ...] = ()
+    symmetry_axis_dbu: StrictInt | None = None
+    device_currents_ua: dict[str, float] = Field(default_factory=dict)
+    heavy_branch_ratio: float = Field(default=0.25, gt=0.0, le=1.0)
+    entry_pins: dict[str, str] = Field(default_factory=dict)
+
+
 class LocalData(LocalRecord):
     schema_version: Literal['colayout-local-data-1'] = 'colayout-local-data-1'
     groups: dict[str,LocalGroup] = Field(default_factory=dict)
@@ -60,17 +73,23 @@ class LocalData(LocalRecord):
     keepouts:dict[str,RoutingKeepout]=Field(default_factory=dict)
     native_blocked_layers:dict[str,tuple[str,...]]=Field(default_factory=dict)
     native_routing_windows:dict[str,NativeRoutingWindow]=Field(default_factory=dict)
+    exempt_uids:tuple[str,...]=()  # Workspace-level physical geometry exemption marks.
     # Explicit human associations for otherwise ambiguous reference top nets.
     reference_net_map:dict[str,str]=Field(default_factory=dict)
     routing_records:dict[str,RoutingRecord]=Field(default_factory=dict)
+    analog_routing_intents:dict[str,AnalogRoutingIntent]=Field(default_factory=dict,exclude_if=lambda v:not v)
 
     @model_validator(mode='after')
     def identities(self):
         for records in (self.groups,self.pins,self.annotations,self.routing_records,self.native_routing_windows):
             if any(key!=record.id for key,record in records.items()):
                 raise ValueError('Local object ID mismatch')
+        if any(rid not in self.regions for rid in self.analog_routing_intents):
+            raise ValueError('Analog routing intent references missing region')
         if len({p.name for p in self.pins.values()})!=len(self.pins):
             raise ValueError('Local PIN names must be unique')
+        if len(self.exempt_uids)!=len(set(self.exempt_uids)):
+            raise ValueError('Duplicate workspace exempt UID')
         for item in (*self.pins.values(),*self.annotations.values()):
             if item.group_id and item.group_id not in self.groups:
                 raise ValueError('Local group reference is missing')
@@ -91,6 +110,8 @@ def require_references(local,known_uids):
     from .model import LiteError
     missing={uid for item in (*local.groups.values(),*local.pins.values(),*local.annotations.values(),*local.regions.values())
              for uid in item.object_uids if uid not in known_uids}
+    missing.update(uid for uid in local.exempt_uids if uid not in known_uids)
+    missing.update(uid for region in local.regions.values() for uid in region.exempt_uids if uid not in known_uids)
     missing.update(set(local.native_blocked_layers)-set(known_uids))
     missing.update(row.owner_uid for row in local.native_routing_windows.values() if row.owner_uid not in known_uids)
     if missing:raise LiteError('LOCAL_REFERENCES_MISSING','本地内容引用的版图对象已不存在；内容未丢弃。',uids=sorted(missing))

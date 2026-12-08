@@ -35,6 +35,7 @@ class OperationRegion(BoxRecord):
     name:str=Field(min_length=1)
     parent_id:str|None=None
     object_uids:tuple[str,...]=()  # Direct owners only; never duplicate child geometry.
+    exempt_uids:tuple[str,...]=()  # Physical geometry rendered as read-only context; ownership stays at parent.
     pins:dict[str,InterfacePin]=Field(default_factory=dict)
     state:Literal['sealed']='sealed'  # Legacy field; all regions are active immediately.
     revision:int=0
@@ -103,6 +104,10 @@ def validate_hierarchy(regions):
         if ident!=region.id:raise ValueError('Region ID mismatch')
         if len(region.object_uids)!=len(set(region.object_uids)) or owners.intersection(region.object_uids):
             raise ValueError('Layout object belongs to more than one local region')
+        if not set(region.object_uids).isdisjoint(region.exempt_uids):
+            raise ValueError('Object cannot be both owned and exempt in region')
+        if len(region.exempt_uids)!=len(set(region.exempt_uids)):
+            raise ValueError('Duplicate exempt UID in region')
         owners.update(region.object_uids)
         seen={ident};parent=region.parent_id
         while parent:

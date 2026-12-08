@@ -191,6 +191,9 @@ class StudioShell(QObject):
                 'copy_task_context',
                 'delete',
                 'dissolve',
+                None,
+                'exempt_add',
+                'exempt_remove',
             ),
         )
         edit.addSeparator()

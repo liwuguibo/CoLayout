@@ -57,6 +57,18 @@ def _fingerprint(workspace, region_id):
             and (region is None or overlaps(region.bbox, row.bbox))
         )
     }
+    exempt_objects = {}
+    if region is not None:
+        ancestor_ids = ancestors(workspace, region_id) | {region_id}
+        relevant_exempt = set(region.exempt_uids)
+        relevant_exempt.update(workspace.local_data.exempt_uids)
+        for rid in ancestor_ids:
+            if rid is None:
+                continue
+            relevant_exempt.update(workspace.local_data.regions[rid].exempt_uids)
+        for uid in sorted(relevant_exempt):
+            if uid in objects:
+                exempt_objects[uid] = objects[uid].model_dump()
     layout = workspace.layout_connectivity
     return digest(
         {
@@ -96,6 +108,7 @@ def _fingerprint(workspace, region_id):
             },
             'native_routing_windows': {key:row.model_dump() for key,row in workspace.local_data.native_routing_windows.items()
                                        if row.owner_uid in direct},
+            'exempt_objects': exempt_objects,
         }
     )
 

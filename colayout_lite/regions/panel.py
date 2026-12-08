@@ -31,8 +31,10 @@ class RegionPanel(QWidget):
         self.rename_button=QPushButton('重命名');row.addWidget(self.rename_button);form.addLayout(row)
         self.rename_button.clicked.connect(lambda:self.run(self.rename_region))
         row=QHBoxLayout();form.addLayout(row)
-        self.enter_button=QPushButton('进入内部');row.addWidget(self.enter_button)
+        self.enter_button=QPushButton('进入内部');self.dissolve_button=QPushButton('解散操作区')
+        row.addWidget(self.enter_button);row.addWidget(self.dissolve_button)
         self.enter_button.clicked.connect(lambda:self.navigate(self.enter))
+        self.dissolve_button.clicked.connect(self.dissolve_region)
         self.pins=QTableWidget(0,4);self.pins.setHorizontalHeaderLabels(['网络 / PIN','层','中心 X,Y (µm)','位置约束'])
         self.pins.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows);self.pins.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.pins.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers);self.pins.horizontalHeader().setStretchLastSection(True)
@@ -129,17 +131,48 @@ class RegionPanel(QWidget):
     def drawn(self,bounds):
         if self.mode not in ('region','markup','keepout'):return
         mode=self.mode;self.cancel()
-        def create():
+        def create(exempt=()):
             scope=self.owner.editor.scope_id
-            if mode=='region':ident=self.api().create(bounds,parent_id=scope)
+            if mode=='region':ident=self.api().create(bounds,parent_id=scope,exempt_uids=exempt)
             elif mode=='markup':ident=self.api().add_markup(bounds,'',scope)
             else:ident=self.api().add_keepout(bounds)
             self.selected_id=ident;self.policy.refresh();self.policy.select_id(ident);return ident
-        ident=self.run(create)
+        ident=None
+        try:
+            if self.owner.busy:raise LiteError('WORKSPACE_BUSY')
+            ident=create();self.owner.save_local();self.refresh();self.message.setText('已更新本地工作区，可撤销。')
+        except Exception as exc:
+            if isinstance(exc,LiteError) and exc.code=='REGION_CUTS_OBJECTS' and mode=='region':
+                cut=list(exc.details.get('uids',[]))
+                enclosed=list(exc.details.get('enclosed_uids',[]))
+                if cut:
+                    from ..editor import projected
+                    from .exempt_dialog import ExemptObjectsDialog
+                    dialog=ExemptObjectsDialog(self.owner,cut,enclosed,projected(self.owner.editor.w),self.owner.editor.profile)
+                    if dialog.exec()==1:
+                        ident=self.run(lambda:create(dialog.checked_uids()))
+                    else:
+                        self.message.setText('已取消创建；跨界对象未设为豁免。')
+                        return
+                else:
+                    self.message.setText(str(exc))
+            else:
+                detail=json.dumps(exc.details,ensure_ascii=False) if isinstance(exc,LiteError) and exc.details else ''
+                self.message.setText(str(exc)+(' '+detail if detail else ''))
         if ident:
             self.message.setText('已创建：'+ident)
             if mode=='region':self.message.setText('操作区已创建，PIN 已自动排列，可直接拖动调整。ID：'+ident)
             if hasattr(self.owner,'human'):self.owner.human.select(ident)
+
+    def dissolve_region(self):
+        if not self.owner.editor:return
+        try:
+            from ..region_tools import human_dissolve_region
+            target=self.selected_id if self.selected_id in self.owner.editor.w.local_data.regions else self.owner.editor.scope_id
+            human_dissolve_region(self.owner,target)
+            self.refresh();self.message.setText('操作区已解散，内部版图与子模块保留；Ctrl+Z 可撤销。')
+        except Exception as exc:
+            self.message.setText(str(exc))
 
     def choose(self):
         item=self.tree.currentItem()
@@ -269,7 +302,16 @@ class RegionPanel(QWidget):
                 parent.addChild(row) if parent else self.tree.addTopLevelItem(row)
                 if item.id==self.selected_id:self.tree.setCurrentItem(row)
         self.policy.refresh()
-        self.up_button.setEnabled(scope is not None)
+        self.up_button.setEnabled(not self.owner.busy and scope is not None)
+        self.save_button.setEnabled(not self.owner.busy)
+        self.open_button.setEnabled(not self.owner.busy)
+        self.check_button.setEnabled(not self.owner.busy)
+        writable=not self.owner.busy and w.state not in ('submitting','indeterminate','conflict')
+        for button in (self.draw_button,self.markup_button,self.keepout_button,self.remove_box_button):
+            button.setEnabled(writable)
+        from ..region_tools import can_human_dissolve
+        dissolve_target=self.selected_id if self.selected_id in w.local_data.regions else scope
+        self.dissolve_button.setEnabled(can_human_dissolve(self.owner,dissolve_target))
         self.refresh_details();self.refresh_selection()
 
     def refresh_selection(self):
@@ -287,7 +329,12 @@ class RegionPanel(QWidget):
         if not editor:return
         w=editor.w;r=w.local_data.regions.get(self.selected_id);changed=self._loaded_id!=self.selected_id
         self._loaded_id=self.selected_id;self.id_field.setText(self.selected_id or '')
-        for button in (self.enter_button,self.recompute_button,self.details_button,self.place_button):button.setEnabled(r is not None and not self.owner.busy)
+        writable=not self.owner.busy and w.state not in ('submitting','indeterminate','conflict')
+        self.enter_button.setEnabled(r is not None and not self.owner.busy)
+        self.pin_layer.setEnabled(r is not None and writable)
+        for button in (self.recompute_button,self.details_button,self.place_button):button.setEnabled(r is not None and writable)
+        from ..region_tools import can_human_dissolve
+        self.dissolve_button.setEnabled(can_human_dissolve(self.owner,r.id if r is not None else editor.scope_id))
         if r is None:
             self.pins.setRowCount(0);self.pin_id.clear()
             old=getattr(self,'_loaded_box',None)
@@ -325,5 +372,5 @@ class RegionPanel(QWidget):
         lines += ['待补接口：'+row['net']+' · '+row['reason'] for row in report.get('deferred',[])]
         self.issues.setPlainText('\n'.join(lines))
         accessible=r.id==editor.scope_id or r.parent_id==editor.scope_id
-        for button in (self.place_button,):button.setEnabled(accessible and not self.owner.busy)
-        self.recompute_button.setEnabled(accessible and not self.owner.busy)
+        for button in (self.place_button,):button.setEnabled(accessible and writable)
+        self.recompute_button.setEnabled(accessible and writable)

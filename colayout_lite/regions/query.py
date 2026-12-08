@@ -40,6 +40,43 @@ def owner_map(w):
     return {uid:r.id for r in w.local_data.regions.values() for uid in r.object_uids}
 
 
+def all_exempt_uids(w):
+    return set(w.local_data.exempt_uids) | {u for r in w.local_data.regions.values() for u in r.exempt_uids}
+
+
+def scope_exempt_uids(w,profile,scope_id,*,objects=None):
+    from .models import contains,overlaps
+    if scope_id is None or scope_id not in w.local_data.regions:
+        return set()
+    region=w.local_data.regions[scope_id]
+    external_owners={None}
+    parent_id=region.parent_id
+    while parent_id is not None:
+        external_owners.add(parent_id)
+        parent=w.local_data.regions.get(parent_id)
+        parent_id=parent.parent_id if parent else None
+    exempt_pool=set(w.local_data.exempt_uids)|set(region.exempt_uids)
+    for rid in external_owners:
+        if rid is not None and rid in w.local_data.regions:
+            exempt_pool.update(w.local_data.regions[rid].exempt_uids)
+    owners=owner_map(w)
+    objects=projected(w) if objects is None else objects
+    result=set()
+    for uid in objects:
+        if uid in w.baseline.text_owners:
+            continue
+        if owners.get(uid) not in external_owners:
+            continue
+        if uid not in exempt_pool:
+            continue
+        b=object_bounds(w,objects[uid],profile)
+        if b is None:
+            continue
+        if contains(region.bbox,b) or overlaps(region.bbox,b):
+            result.add(uid)
+    return result
+
+
 def children(w,region_id):
     return [r for r in w.local_data.regions.values() if r.parent_id==region_id]
 

@@ -23,7 +23,7 @@ def view_scope(w,scope,peek=False):
 def visible_geometry(w,p,scope,peek=False,*,uids=None,objects=None):
     """One rendering rule for visible owners and ancestor overflight context."""
     from .editor import projected
-    from .regions.query import object_bounds
+    from .regions.query import object_bounds,scope_exempt_uids
     from .regions.models import overlaps
     objects=projected(w) if objects is None else objects
     view=view_scope(w,scope,peek)
@@ -36,5 +36,10 @@ def visible_geometry(w,p,scope,peek=False,*,uids=None,objects=None):
             if obj.shape and view.owners.get(uid) in ancestors:
                 bounds=object_bounds(w,obj,p)
                 if bounds and overlaps(bounds,w.local_data.regions[scope].bbox):context.add(uid)
+        exempt=scope_exempt_uids(w,p,scope,objects=objects)
+        for text_uid,parent_uid in w.baseline.text_owners.items():
+            if parent_uid in exempt:
+                exempt.add(text_uid)
+        context.update(exempt)
         visible.update(context)
     return view,visible,context

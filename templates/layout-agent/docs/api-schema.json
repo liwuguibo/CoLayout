@@ -316,6 +316,22 @@
           ],
           "default": null,
           "title": "Blocked Layers"
+        },
+        "exempt_uids": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 4096,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exempt Uids"
         }
       },
       "title": "WorkspaceFile",
@@ -2693,6 +2709,22 @@
                 ],
                 "default": null,
                 "title": "Blocked Layers"
+              },
+              "exempt_uids": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 4096,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exempt Uids"
               }
             },
             "required": [

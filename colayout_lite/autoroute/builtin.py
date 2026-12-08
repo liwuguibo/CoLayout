@@ -13,6 +13,7 @@ ALGORITHMS = {
     'builtin.dijkstra':('Dijkstra 波前','dijkstra','无启发式的加权波前搜索，用于比较寻路时间与结果。'),
     'builtin.fanout':('端口引出＋A*','fanout','先用合法标准过孔为窄端口保留引出通道，再连接多层网络。'),
     'builtin.reorder':('拥塞重排＋A*','reorder','根据未布通网络调整次序，最多三轮重布候选；始终保留原有布线。'),
+    'builtin.cleanroute':('CleanRoute 模拟布线','cleanroute','分层 DRC 检查/修复、电流镜压降隔离供电树与单网齐平网格。'),
 }
 
 
@@ -108,5 +109,8 @@ def generate(problem, algorithm_id, count=2):
     if algorithm=='reorder':
         from .reorder import solve
         return solve(problem,min(count,2))
+    if algorithm=='cleanroute':
+        from .cleanroute import generate as cleanroute_generate
+        return cleanroute_generate(problem,min(count,2))
     return PluginResult(request_id=problem.request_id,source_digest=problem.source_digest,
         candidates=tuple(one(problem,algorithm,i%2) for i in range(min(count,2))))

@@ -28,6 +28,85 @@ class Rule(Record):
         return self
 
 
+class PrlSpacingRule(Record):
+    id:str
+    layer:str
+    min_width_um:float
+    parallel_run_length_um:float=0.0
+    spacing_um:float
+    enabled:bool=True
+    source:str=''
+    @model_validator(mode='after')
+    def valid(self):
+        if not isfinite(self.min_width_um) or self.min_width_um<=0 or not isfinite(self.parallel_run_length_um) or self.parallel_run_length_um<0 or not isfinite(self.spacing_um) or self.spacing_um<=0:
+            raise ValueError('Invalid PRL spacing rule thresholds')
+        return self
+
+
+class EolSpacingRule(Record):
+    id:str
+    layer:str
+    eol_width_um:float
+    eol_within_um:float=0.0
+    spacing_um:float
+    parallel_edge_um:float=0.0
+    enabled:bool=True
+    source:str=''
+    @model_validator(mode='after')
+    def valid(self):
+        if not isfinite(self.eol_width_um) or self.eol_width_um<=0 or not isfinite(self.eol_within_um) or self.eol_within_um<0 or not isfinite(self.spacing_um) or self.spacing_um<=0 or not isfinite(self.parallel_edge_um) or self.parallel_edge_um<0:
+            raise ValueError('Invalid EOL spacing rule thresholds')
+        return self
+
+
+class ShortEdgeRule(Record):
+    id:str
+    layer:str
+    min_edge_um:float
+    max_consecutive:int=1
+    enabled:bool=True
+    source:str=''
+    @model_validator(mode='after')
+    def valid(self):
+        if not isfinite(self.min_edge_um) or self.min_edge_um<=0 or self.max_consecutive<0:
+            raise ValueError('Invalid short-edge rule thresholds')
+        return self
+
+
+class WideMetalCutRule(Record):
+    id:str
+    cut_layer:str
+    metal_layer:str
+    min_metal_width_um:float
+    min_cuts:int=2
+    within_um:float=0.0
+    enabled:bool=True
+    source:str=''
+    @model_validator(mode='after')
+    def valid(self):
+        if not isfinite(self.min_metal_width_um) or self.min_metal_width_um<=0 or self.min_cuts<1 or not isfinite(self.within_um) or self.within_um<0:
+            raise ValueError('Invalid wide-metal cut rule thresholds')
+        return self
+
+
+class DeviceKeepoutRule(Record):
+    id:str
+    marker_lpp:tuple[str,str]
+    blocked_layers:tuple[str,...]=()
+    block_layer_above:bool=True
+    forbid_repair_patches:bool=True
+    enabled:bool=True
+    source:str=''
+
+
+class AdvancedRules(Record):
+    prl_spacing:tuple[PrlSpacingRule,...]=()
+    eol_spacing:tuple[EolSpacingRule,...]=()
+    short_edges:tuple[ShortEdgeRule,...]=()
+    wide_metal_cuts:tuple[WideMetalCutRule,...]=()
+    device_keepouts:tuple[DeviceKeepoutRule,...]=()
+
+
 class RemoteConfig(Record):
     deck_path:str
     deck_sha256:str=''
@@ -59,6 +138,7 @@ class DrcProfile(Record):
     provenance:dict[str,Any]=Field(default_factory=dict)
     design_warnings:DesignWarnings=Field(default_factory=DesignWarnings)
     mim_capacitor:MimCapacitor=Field(default_factory=MimCapacitor,exclude_if=lambda v:v==MimCapacitor())
+    advanced_rules:AdvancedRules=Field(default_factory=AdvancedRules,exclude_if=lambda v:v==AdvancedRules())
     @model_validator(mode='after')
     def valid(self):
         if not isfinite(self.local_halo_um) or self.local_halo_um<0 or self.max_markers<1:raise ValueError('Invalid DRC limits')
@@ -69,10 +149,22 @@ class DrcProfile(Record):
         if self.configuration_id is not None and self.configuration_id!=p.key:raise LiteError('DRC_CONFIGURATION_MISMATCH')
         self.mim_capacitor.check_technology(p)
         layers={r['layer'] for r in p.layers if r['purpose']=='drawing'}
+        lpps={(r['layer'],r['purpose']) for r in p.layers}
         metals={r['layer'] for r in p.layers if r['purpose']=='drawing' and r.get('material')=='metal'}
         if set(self.design_warnings.directions)-metals:raise LiteError('DRC_DIRECTION_LAYER_UNKNOWN')
         for rule in self.rules:
             if rule.layer not in layers or (rule.other_layer and rule.other_layer not in layers):raise LiteError('DRC_LAYER_UNKNOWN',rule.id)
+        for rule in self.advanced_rules.prl_spacing:
+            if rule.layer not in layers:raise LiteError('DRC_LAYER_UNKNOWN',rule.id)
+        for rule in self.advanced_rules.eol_spacing:
+            if rule.layer not in layers:raise LiteError('DRC_LAYER_UNKNOWN',rule.id)
+        for rule in self.advanced_rules.short_edges:
+            if rule.layer not in layers:raise LiteError('DRC_LAYER_UNKNOWN',rule.id)
+        for rule in self.advanced_rules.wide_metal_cuts:
+            if rule.cut_layer not in layers or rule.metal_layer not in layers:raise LiteError('DRC_LAYER_UNKNOWN',rule.id)
+        for rule in self.advanced_rules.device_keepouts:
+            if tuple(rule.marker_lpp) not in lpps or any(l not in layers for l in rule.blocked_layers):
+                raise LiteError('DRC_LAYER_UNKNOWN',rule.id)
     def fingerprint(self):return digest([DRC_IMPLEMENTATION,self.model_dump(mode='json')])
 
 

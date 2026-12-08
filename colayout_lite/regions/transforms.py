@@ -3,7 +3,7 @@ from ..editor import projected
 from ..model import LiteError, Placement
 from ..geometry import rigid_matrix, point, box, orientation_after, transform_shape
 from ..local_models import LocalData
-from .query import members
+from .query import members,descendants
 
 def transform_local(local,region_id,matrix):
     # Descendant identity and ownership stay intact; only the rigid pose changes.
@@ -29,6 +29,8 @@ def verify_transforms(before,after,profile,scope,transforms):
     for ident,spec in transforms.items():
         region=before.local_data.regions.get(ident)
         if region is None or region.parent_id!=scope:raise LiteError('REGION_SCOPE_VIOLATION')
+        if any(r.exempt_uids for r in [region]+[before.local_data.regions[rid] for rid in descendants(before,ident) if rid in before.local_data.regions]):
+            raise LiteError('REGION_HAS_EXEMPT_OBJECTS','包含豁免对象的操作区不能整体平移、旋转或镜像；请调整边界或解散重划。',region_id=ident)
         delta,orientation,pivot=spec;matrix=rigid_matrix(delta,orientation,pivot)
         expected=transform_local(expected,ident,matrix)
         for uid in members(before,ident):
@@ -57,7 +59,7 @@ def verify_transforms(before,after,profile,scope,transforms):
     # transform may therefore be followed by resize/PIN/property edits. Keep
     # membership, parentage and every deeper region strictly tied to the rigid
     # proof; WorkSessions still enforces the current actor's one-level lock.
-    editable=('bbox','pins','name','note','blocked_layers','pin_mode','revision','interface_revision')
+    editable=('bbox','pins','name','note','blocked_layers','pin_mode','revision','interface_revision','exempt_uids')
     regions=dict(expected.regions)
     for ident,row in regions.items():
         actual=after.local_data.regions.get(ident)

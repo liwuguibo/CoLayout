@@ -3,7 +3,7 @@ from collections import defaultdict
 from ..editor import projected
 from ..local_models import LocalData
 from ..model import LiteError
-from .query import owner_map, object_bounds
+from .query import owner_map, object_bounds, all_exempt_uids
 from .models import enclosing_scope
 from .constraints import validate_workspace
 
@@ -18,8 +18,9 @@ def assign_unowned(workspace, profile, candidate_uids):
     owners = owner_map(workspace)
     regions = dict(workspace.local_data.regions)
     assigned = defaultdict(list)
+    exempt_pool=all_exempt_uids(workspace)
     for uid in sorted(set(candidate_uids)):
-        if uid in owners or uid in workspace.baseline.text_owners:
+        if uid in owners or uid in workspace.baseline.text_owners or uid in exempt_pool:
             continue
         obj = objects.get(uid)
         if obj is None:

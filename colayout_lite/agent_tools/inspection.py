@@ -1,7 +1,7 @@
 """Bounded views over the human workspace; Layout defines every net target."""
 
 from ..editor import projected
-from ..regions.query import owner_map, children, object_bounds
+from ..regions.query import owner_map, children, object_bounds, scope_exempt_uids
 from ..inspection_data import scope_pins
 from ..region_analysis import scope_graph, connectivity
 from ..actions import availability
@@ -40,6 +40,7 @@ def layout(w, p, region_id, *, detail='full', uids=None, pin_ids=None,bounds_um=
     scale = p.dbu_per_micron
     objects = projected(w)
     ids = direct_ids(w, region_id)
+    exempt_ids = scope_exempt_uids(w, p, region_id, objects=objects) | (set(region.exempt_uids) & set(objects.keys()))
     all_pins, warnings = scope_pins(w, p, region_id, False)
     pin_counts=Counter(pin['owner'] for pin in all_pins)
     child_rows = children(w, region_id)
@@ -49,20 +50,22 @@ def layout(w, p, region_id, *, detail='full', uids=None, pin_ids=None,bounds_um=
     from ..native_routing_windows import describe
     windows=[{'uid':row.id,'kind':'native_routing_window',**describe(w,row,p,objects)}
              for row in w.local_data.native_routing_windows.values() if row.owner_uid in ids]
-    selected, selected_pins = selection(ids, child_rows, markups+keepouts+windows, all_pins, uids, pin_ids)
+    selected, selected_pins = selection(ids, child_rows, markups+keepouts+windows, all_pins, uids, pin_ids, extra_uids=exempt_ids)
     selected.update(row['id'] for row in windows if row['owner_uid'] in selected)
     matches={}
     pin_matches={}
+    exempt_matches={}
     if query.active:
         matches={uid:match for uid in ids & selected if (match:=query.object_match(w,p,objects[uid])) is not None}
+        exempt_matches={uid:match for uid in exempt_ids & selected if (match:=query.object_match(w,p,objects[uid])) is not None}
         context_ids={r.id for r in child_rows if r.id in selected and query.bounds_match(r.bbox)}
         context_ids.update(row['uid'] for row in markups+keepouts if row['uid'] in selected and query.bounds_match((tuple(v*scale for v in row['bounds_um'][:2]),tuple(v*scale for v in row['bounds_um'][2:]))))
         context_ids.update(row['id'] for row in windows if row['id'] in selected
             and (layers is None or set(layers)&set(row['layers']))
             and query.bounds_match((tuple(v*scale for v in row['effective_bounds_um'][:2]),tuple(v*scale for v in row['effective_bounds_um'][2:]))))
-        selected=set(matches)|context_ids
-        pin_matches={pin['id']:found for pin in all_pins if pin['id'] in selected_pins and (found:=query.figures_match(pin['figures']))}
-        selected_pins=set(pin_matches)
+        selected=set(matches)|set(exempt_matches)|context_ids
+        selected_pins=set(pin['id'] for pin in all_pins if pin['id'] in selected_pins and query.figures_match(pin['figures']))
+        pin_matches={pin['id']:found for pin in all_pins if pin['id'] in selected_pins}
     rows = []
     for uid in sorted(ids & selected):
         obj = objects[uid]
@@ -98,6 +101,29 @@ def layout(w, p, region_id, *, detail='full', uids=None, pin_ids=None,bounds_um=
             row['routing_window_ids']=[r['id'] for r in windows if r['owner_uid']==uid]
         rows.append(row)
         if query.active:row['query_match']=matches[uid]
+    exempt_rows=[]
+    for uid in sorted(exempt_ids & selected):
+        obj=objects[uid]
+        row={
+            'uid':uid,'kind':obj.kind,'name':obj.attributes.get('name'),
+            'bbox_um':bbox_um(object_bounds(w,obj,p),scale),
+            'exempt':True,'read_only_reason':'exempt_from_region','actions':[]}
+        if obj.placement:
+            row['placement']={
+                'x':obj.placement.origin[0]/scale,
+                'y':obj.placement.origin[1]/scale,
+                'orientation':obj.placement.orientation}
+        if detail=='full' and obj.shape:
+            row['shape_dbu']=obj.shape.model_dump(mode='json')
+        inst=w.layout_connectivity.instances.get(uid) if w.layout_connectivity else None
+        if inst:
+            row['master']=inst.master
+            row['black_box']=inst.black_box
+            if inst.black_box:
+                from ..regions.query import metals
+                row['blocked_layers']=list(w.local_data.native_blocked_layers.get(uid,metals(p)))
+        if query.active:row['query_match']=exempt_matches.get(uid)
+        exempt_rows.append(row)
     pins = [pin for pin in all_pins if pin['id'] in selected_pins]
     omit_native_pins=detail=='summary' and uids is None and pin_ids is None and not query.active
     if omit_native_pins:pins=[pin for pin in pins if pin['local']]
@@ -123,6 +149,8 @@ def layout(w, p, region_id, *, detail='full', uids=None, pin_ids=None,bounds_um=
         'markups': [row for row in markups if row['uid'] in selected],
         'keepouts': [row for row in keepouts if row['uid'] in selected],
         'native_routing_windows':[row for row in windows if row['id'] in selected],
+        'exempt_uids': list(region.exempt_uids),
+        'exempt_objects': exempt_rows,
         'objects': rows,
         'children': [
             {

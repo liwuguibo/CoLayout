@@ -21,8 +21,8 @@ def markup_rows(w, region_id, scale):
     ]
 
 
-def selection(ids, children, markups, pins, uids, pin_ids):
-    allowed = ids | {r.id for r in children} | {row['uid'] for row in markups}
+def selection(ids, children, markups, pins, uids, pin_ids, extra_uids=None):
+    allowed = ids | {r.id for r in children} | {row['uid'] for row in markups} | set(extra_uids or [])
     allowed_pins = {pin['id'] for pin in pins}
     if uids is not None and set(uids) - allowed:
         raise LiteError(

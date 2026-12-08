@@ -213,12 +213,15 @@ class Editor:
             replace(entry, workspace=display_state(entry.workspace),after=display_state(entry.after) if entry.after is not None else None) for entry in self._redo
         ]
 
-    def publish(self, w, *, region_transforms=None):
+    def publish(self, w, *, region_transforms=None, allow_recovery_state=False):
         """Publish a trusted local candidate through validation and one undo step.
 
         Application services call this after staging edits with Editor. This is
         not a protocol endpoint: external callers continue to use Actions.
         """
+        if allow_recovery_state:
+            if w.baseline is not self.w.baseline or w.operations != self.w.operations or w.guard_previews != self.w.guard_previews:
+                raise LiteError('WORKSPACE_REQUIRES_RECOVERY')
         if self.work_sessions.snapshots() and w.baseline is not self.w.baseline:
             self.work_sessions.require_idle()
         if (
@@ -267,13 +270,15 @@ class Editor:
         self._redo.clear()
         if before.baseline is not w.baseline:
             self._undo.clear()  # Preserve the native-baseline history boundary.
-        self._workspace = w.model_copy(
-            update={
-                'revision': self.w.revision + 1,
-                'state': 'editing' if w.operations else 'clean',
-                'last_result': {},
-            }
-        )
+        state_update = {
+            'revision': self.w.revision + 1,
+            'state': 'editing' if w.operations else 'clean',
+            'last_result': {},
+        }
+        if allow_recovery_state and before.state in ('submitting', 'indeterminate', 'conflict'):
+            state_update['state'] = before.state
+            state_update['last_result'] = before.last_result
+        self._workspace = w.model_copy(update=state_update)
         if self._undo:self._undo[-1]=replace(self._undo[-1],after=self._workspace)
         self.work_sessions.moved(before, matrices)
         self._notify(before)
@@ -439,6 +444,20 @@ class Editor:
                         raise LiteError(
                             'LOCAL_OBJECT_REFERENCED', '请先移除本地分组/标注引用。', uid=op.uid
                         )
+                from .regions.query import all_exempt_uids
+                if self.work_sessions._actor is not None and op.uid in all_exempt_uids(working):
+                    raise LiteError('EXEMPT_OBJECT_READ_ONLY', '豁免对象仅供只读避让，Agent 不得修改、移动或删除。', uid=op.uid)
+                if self.work_sessions._actor is None and op.action == 'delete':
+                    for r in working.local_data.regions.values():
+                        if op.uid in r.exempt_uids:
+                            raise LiteError('LOCAL_OBJECT_REFERENCED', f'该豁免对象仍被操作区「{r.name}」引用，请先移出豁免或解散操作区。',
+                                            uid=op.uid, region=r.id)
+                    if op.uid in working.local_data.exempt_uids:
+                        working = working.model_copy(update={
+                            'local_data': working.local_data.model_copy(update={
+                                'exempt_uids': tuple(u for u in working.local_data.exempt_uids if u != op.uid)
+                            })
+                        })
             else:
                 raise LiteError('USE_GUARD_API')
             if op.action == 'update' and obj.shape == op.shape:

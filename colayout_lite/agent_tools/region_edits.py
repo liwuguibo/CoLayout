@@ -49,6 +49,25 @@ def apply_operation(staged, region_id, operation):
     uid = operation.uid
     if action not in EDIT_ACTIONS:
         raise LiteError('ACTION_NOT_ALLOWED', '此 API 不支持该操作。', action=action)
+    from ..regions.query import all_exempt_uids
+    exempt=all_exempt_uids(staged.w)
+    touched={uid} if uid else set()
+    for key in ('uids', 'targets'):
+        val = params.get(key)
+        if isinstance(val, (list, tuple, set)):
+            touched.update(u for u in val if isinstance(u, str))
+    rows = params.get('rows')
+    if isinstance(rows, (list, tuple)):
+        for row in rows:
+            if isinstance(row, (list, tuple)):
+                touched.update(u for u in row if isinstance(u, str))
+    for key in ('reference_uid', 'landing_reference'):
+        val = params.get(key)
+        if isinstance(val, str):
+            touched.add(val)
+    bad=next((u for u in touched if u in exempt),None)
+    if bad:
+        raise LiteError('EXEMPT_OBJECT_READ_ONLY','豁免对象仅供只读参考与避让，Agent 不得修改、移动或删除。',uid=bad)
     from .child_regions import MODELS as CHILD_MODELS,execute as child_edit
     if action in CHILD_MODELS:return child_edit(staged,action,params,uid)
     from ..layout_helpers.contracts import MODELS

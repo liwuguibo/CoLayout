@@ -51,6 +51,7 @@ class WorkspaceFiles:
                         'parent_id': r.parent_id,
                         'pin_mode': r.pin_mode,
                         'bounds_um': [v / scale for p in r.bbox for v in p],
+                        'exempt_uids': list(r.exempt_uids),
                     }
                     for r in e.w.local_data.regions.values()
                 ],
@@ -190,7 +191,7 @@ class WorkspaceFiles:
                 e.scope_id=args.parent_id
                 switched=True
             try:
-                rid=actions.create(bounds,name=args.name or '',parent_id=args.parent_id)
+                rid=actions.create(bounds,name=args.name or '',parent_id=args.parent_id,exempt_uids=args.exempt_uids or ())
                 if args.pin_mode is not None:
                     actions.set_pin_mode(rid,args.pin_mode)
                 if args.note is not None or args.blocked_layers is not None:

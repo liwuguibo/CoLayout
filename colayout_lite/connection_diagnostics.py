@@ -23,7 +23,7 @@ def pin_issues(graph, *, limit=256, net=None):
     for pin in graph['pins']:
         if net is not None and pin['net'] != net:
             continue
-        if pin.get('physical_required') is False:
+        if pin.get('physical_required') is False or pin.get('substrate_bulk'):
             continue
         figures = pin.get('contact_figures', pin['figures'])
         original = pin.get('display_figures', pin['figures'])

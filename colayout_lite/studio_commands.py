@@ -29,7 +29,10 @@ class StudioCommands(QObject):
                 enabled=self.can_guide if mode=='markup' else self.can_edit_scope)
         for key,text,glyph in [('rotate','旋转 90°','rotate'),('mirror_h','左右镜像','mirror'),('mirror_v','上下镜像','mirror'),('delete','删除','delete')]:
             self.add(key,text,lambda k=key:window.human.command(k),glyph,enabled=lambda k=key:self.can_transform(k))
-        self.add('dissolve','解散操作区',window.selection_ui.dissolve_selected,'region',enabled=lambda:window.selection_ui.dissolve_button.isEnabled())
+        from .region_tools import can_human_dissolve,human_dissolve_region,human_set_exempt
+        self.add('dissolve','解散操作区',lambda:human_dissolve_region(window),'region',enabled=lambda:can_human_dissolve(window))
+        self.add('exempt_add','设为操作区豁免',lambda:human_set_exempt(window,True),'region',enabled=lambda:self.can_exempt(True))
+        self.add('exempt_remove','取消操作区豁免',lambda:human_set_exempt(window,False),'region',enabled=lambda:self.can_exempt(False))
         self.add('copy_id','复制 ID',self.copy_ids,'copy',enabled=lambda:bool(self.copy_targets()))
         self.add('copy_task_context','复制任务上下文',self.copy_task_context,'copy',enabled=self.can_copy_task_context)
         self.add('shortcuts','快捷键设置',window.shortcuts.edit,'settings')
@@ -75,7 +78,8 @@ class StudioCommands(QObject):
             if key=='rotate':action.setText('旋转 90° · '+w.shortcuts.values['rotate'])
             enabled,idle=self.rules[key]
             remote_ok=getattr(w,'remote_enabled',True) or key not in ('sync','refresh','import','native','recover','fork','region_drc_remote','guard')
-            action.setEnabled(bool(e and not w.busy and remote_ok and (not idle or not active) and enabled()))
+            ready=not getattr(w,'communication_active',False) if key=='dissolve' else not w.busy
+            action.setEnabled(bool(e and ready and remote_ok and (not idle or not active) and enabled()))
             hint='请先结束操作区内的 Agent 任务。' if idle and active else action.text()
             if key in ('sync','refresh'):
                 hint=('将已完成的非占用操作区修改协同推送到 Virtuoso（不覆盖区外人类编辑）；若人类编辑落入操作区则报错拦截。' if key=='sync' else
@@ -119,6 +123,29 @@ class StudioCommands(QObject):
         e=self.window.editor
         return bool(e and e.w.state not in ('submitting','indeterminate','conflict') and
             not e.work_sessions.readonly_reason(scope_id=e.scope_id))
+
+    def can_exempt(self, add=True):
+        e=self.window.editor
+        if not e or e.w.state in ('submitting','indeterminate','conflict') or e.work_sessions._actor is not None:
+            return False
+        from .editor import projected
+        from .region_tools import selected_physical_uids
+        from .regions.models import contains, overlaps
+        from .regions.query import all_exempt_uids, object_bounds, owner_map
+        phys=selected_physical_uids(self.window)
+        if not phys:return False
+        exempt=all_exempt_uids(e.w)
+        candidates=[u for u in phys if (u not in exempt if add else u in exempt)]
+        if not candidates:return False
+        objects=projected(e.w);owners=owner_map(e.w);regions=e.w.local_data.regions.values()
+        def blocked(uid):
+            b=object_bounds(e.w,objects[uid],e.profile)
+            for r in regions:
+                if r.id==owners.get(uid) or (b is not None and (contains(r.bbox,b) or overlaps(r.bbox,b))):
+                    if e.work_sessions._blocker(r.id,e.w) or e.work_sessions.readonly_reason(r.id):
+                        return True
+            return False
+        return any(not blocked(u) for u in candidates)
 
     def can_guide(self):
         e=self.window.editor

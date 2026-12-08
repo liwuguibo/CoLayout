@@ -37,6 +37,7 @@ class WorkspaceFile(Arguments):
     note: str | None = Field(default=None, max_length=4000)
     pin_mode: Literal['fixed', 'directional'] | None = None
     blocked_layers: list[str] | None = Field(default=None, max_length=32)
+    exempt_uids: list[str] | None = Field(default=None, max_length=4096)
 
     @model_validator(mode='after')
     def applicable(self):
@@ -50,8 +51,8 @@ class WorkspaceFile(Arguments):
             raise ValueError('name is only used by save or create_region')
         if self.action=='create_region':
             if self.bounds_um is None:raise ValueError('create_region requires bounds_um')
-        elif any(v is not None for v in (self.bounds_um,self.parent_id,self.note,self.pin_mode,self.blocked_layers)):
-            raise ValueError('bounds_um/parent_id/note/pin_mode/blocked_layers are only used by create_region')
+        elif any(v is not None for v in (self.bounds_um,self.parent_id,self.note,self.pin_mode,self.blocked_layers,self.exempt_uids)):
+            raise ValueError('bounds_um/parent_id/note/pin_mode/blocked_layers/exempt_uids are only used by create_region')
         if self.action=='dissolve_region' and not self.region_id:
             raise ValueError('dissolve_region requires region_id')
         if self.region_id is not None and self.action not in ('dissolve_region','sync'):
@@ -164,7 +165,7 @@ class Route(Scoped):
     expected_revision: StrictInt | None = None
     layers: list[str] | None = Field(default=None, max_length=16)
     algorithms: list[
-        Literal['builtin.astar', 'builtin.pattern', 'builtin.fanout', 'builtin.reorder']
+        Literal['builtin.astar', 'builtin.pattern', 'builtin.fanout', 'builtin.reorder', 'builtin.cleanroute']
     ] = Field(default_factory=lambda: ['builtin.astar'], min_length=1, max_length=4)
     job_id: str | None = None
     candidate_id: str | None = None
